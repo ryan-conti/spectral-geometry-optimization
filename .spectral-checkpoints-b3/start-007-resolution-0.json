@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "85a8f1bff1f65d6879d21821f7e249c5aa8784769a803632132cde5441866373",
+  "start_index": 7,
+  "stage": "resolution-0",
+  "success": false,
+  "message": "Maximum spectral iterations reached; nonsmooth optimality is not verified.",
+  "fun": -11.994513017270345,
+  "nit": 300
+}

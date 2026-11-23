@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spectral-geometry-optimization"
+version = "0.1.0"
+description = "Steklov eigenfunctions and free-boundary surface reconstruction"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+    "cvxpy>=1.6",
+    "cyipopt>=1.6",
+]
+
+[project.optional-dependencies]
+notebook = ["pandas>=2", "jinja2>=3", "ipython>=8", "ipykernel>=6"]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+include = ["spectral_geometry*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "2052d695fa5cc269b0a05054989f652fc22f681d6e9c197610bba3d6c01eeaa3",
+  "start_index": 6,
+  "stage": "presolve",
+  "success": true,
+  "message": "Resumed from checkpoint stage presolve.",
+  "fun": -11.330418838129757,
+  "nit": 0
+}

@@ -1,2 +1,260 @@
-# spectral-geometry-optimization
-A computational implemenation of an algorithm which uses optimization with Steklov eigenfunctions to find free boundry minimal surfaces. 
+# Spectral geometry optimization
+
+Steklov eigenfunctions and Equation (18) reconstruction of free-boundary minimal
+surfaces on circular domains with holes.
+
+## Setup and verification
+
+From the repository root, using your Python environment:
+
+```powershell
+python -m pip install -e ".[notebook,test]"
+python -m pytest -q
+```
+
+Open [solver.ipynb](./solver.ipynb) in the same environment and run all cells.
+Numerical functions live in [spectral_geometry](./spectral_geometry), with regression
+tests in [tests](./tests). The notebook retains the original convergence, gradient,
+annulus optimization, and plotting experiments, followed by independent validation.
+For an undergraduate-oriented explanation of the mathematics, current solver,
+and proposed IPOPT-plus-SDP workflow, see
+[hybrid-steklov-optimization.md](./hybrid-steklov-optimization.md).
+
+## Numerical methods
+
+- The default Steklov solver uses boundary arclength quadrature, weighted QR
+  mass whitening, and a symmetric Galerkin eigenproblem. It does not form a
+  boundary normal equation. `method="collocation"` selects the original solver
+  for comparison. `L` is a target boundary point count; each component receives
+  at least `4*M+4` points (and enough points for the density modes).
+- Extremal optimization uses full eigenspace derivative matrices and sequential
+  semidefinite subproblems, rather than scalar gradients of sorted branches.
+  Density splitting follows Lemma 2.8 of the paper. CVXPY solves the subproblems
+  with Clarabel, with an explicitly reported SCS retry if necessary; a separate
+  primal/dual gap check is required for either solver.
+- Equation (18) uses linear least squares in `Q = A A.T`. Interior quadrature
+  clips each radial interval exactly against the holes, with Gauss integration
+  split at circle tangencies, rather than assigning whole cells by midpoint.
+- An optional `psd_fallback=True` solves the convex PSD-constrained problem by
+  projected quadratic minimization. It reports a certified upper bound on the
+  objective gap, constraint activity, and map rank. `psd_floor` can require a
+  positive metric. Rank-deficient maps are not accepted by the surface validator
+  or surface plotting helper.
+- `validate_surface` reports independent-grid sphere/conformality errors,
+  analytic mean curvature, free-boundary conormal angles, immersion quality,
+  harmonic residuals, and Steklov residuals. `validate_resolution` compares
+  eigenvalues, weighted subspaces, and original boundary residuals at different
+  resolutions and angular offsets. `compare_equation18_quadrature` holds the
+  eigenspace fixed while refining only the fit.
+
+For example:
+
+```python
+from spectral_geometry.examples import critical_catenoid_domain
+from spectral_geometry.reconstruction_optimization import (
+    reconstruct_free_boundary_surface,
+)
+from spectral_geometry.surface_validation import validate_surface
+
+domain = critical_catenoid_domain()
+surface = reconstruct_free_boundary_surface(domain)
+report = validate_surface(domain, surface)
+assert report["passed"], report["failures"]
+```
+
+To generate a symmetric initial domain without running an optimization:
+
+```python
+from spectral_geometry.examples import initial_example_domain
+
+initial_domain = initial_example_domain(b=3)
+```
+
+The high-level reconstruction entry point can generate that initial domain,
+run the hybrid extremal Steklov optimizer, and choose the Equation (18)
+quadrature resolution from `L` and `M`. The hybrid optimizer is the default: it
+uses CyIpopt with analytic objective and constraint Jacobians, then performs
+staged multiplicity-aware SDP polishing and validation.
+
+Optimization and reconstruction are also available as separate typed APIs:
+
+```python
+from spectral_geometry import (
+    ExtremalOptimizationOptions,
+    ReconstructionOptions,
+    optimize_free_boundary_domain,
+    reconstruct_free_boundary_surface_with_options,
+)
+
+optimization = optimize_free_boundary_domain(
+    3,
+    initial_omega=near_extremal_b3_domain(),
+    options=ExtremalOptimizationOptions(L=1600, M=32),
+)
+surface = reconstruct_free_boundary_surface_with_options(
+    optimization.omega,
+    ReconstructionOptions(L=1600, M=32),
+)
+```
+
+`reconstruct_free_boundary_surface` remains the compatibility entry point that
+supports both reconstruction-only domains and integer-`b` optimize-and-rebuild
+calls.
+
+```python
+from spectral_geometry.reconstruction_optimization import (
+    reconstruct_free_boundary_surface,
+)
+from spectral_geometry.examples import near_extremal_b3_domain
+
+surface = reconstruct_free_boundary_surface(
+    b=3,
+    L=1600,
+    M=32,
+    initial_omega=near_extremal_b3_domain(),
+    checkpoint_dir=".spectral-checkpoints-b3",
+)
+optimized_domain = surface.omega
+```
+
+The supplied b=3 seed preserves its linear-Fourier density representation and
+starts in the known near-extremal basin. Without `initial_omega`, the automatic
+path retains the symmetric log-Fourier initializer. For `b >= 3`, either path
+uses eight reproducible starts, at least nine density coefficients, up to 5,000
+CyIpopt presolve iterations, and SDP continuation budgets of 300, 1,000, and
+5,000 iterations. All controls are configurable:
+
+```python
+surface = reconstruct_free_boundary_surface(
+    b=3,
+    L=1600,
+    M=32,
+    num_starts=16,
+    random_seed=42,
+    num_density_coeffs=9,
+    parallel_workers=4,
+    presolver_maxiter=5000,
+    sdp_maxiter=(300, 1000, 5000),
+    density_samples=256,
+    checkpoint_dir=".spectral-checkpoints",
+)
+```
+
+The supplied or generated domain is always start zero. Other starts are feasible
+seeded perturbations of its centers, radii, and density coefficients. Starts run
+in separate worker processes by default, with at most four workers. Completed
+presolve and resolution stages are checkpointed when `checkpoint_dir` is set;
+rerunning with `resume=True` continues from the latest usable checkpoint.
+Checkpoint metadata includes a schema version and a signature of the seed and
+solver configuration, so incompatible checkpoints are not resumed. The
+highest normalized eigenvalue among runs that verify stationarity, multiplicity,
+and independent resolution is reconstructed. The aggregate optimizer result is
+available as `surface.extremal_optimization`; it includes `best_start_index`,
+`num_successful_starts`, `start_results`, and explicit `start_failures`.
+
+CyIpopt and a working IPOPT runtime are required for the hybrid presolver. To
+preserve the previous sequential SDP-only behavior, pass `optimizer="sdp"` and
+`parallel_workers=1`.
+
+This automatic path still fails explicitly unless at least one run reports
+verified stationarity, the requested multiplicity, and independent resolution.
+Passing an existing `Omega` continues to perform only Equation (18)
+reconstruction, without rerunning the extremal optimizer.
+
+## Positive boundary densities
+
+`Omega(..., density_parameterization="log_fourier")` interprets each coefficient
+row as a Fourier series for **log density**, so density is positive at every
+angle, not just at samples. `Disk.density_jacobian` includes the exponential
+chain rule. `fix_log_density_gauge` subtracts the outer mean log density from
+all component means, removing the redundant uniform scale.
+
+The optimizer also accepts `density_parameterization="log_fourier"`
+and **initial log coefficients**, fixes the outer mean to zero, and returns the
+correctly parameterized domain as `result.omega`. Its default remains the
+original direct Fourier representation for backwards compatibility. Direct
+Fourier coefficients and log coefficients are not interchangeable.
+
+Direct-Fourier optimization subtracts a curvature-based interpolation error
+bound from each sampled density constraint. Passing these conservative
+constraints guarantees the feasibility margin between samples as well; the
+extra margin decreases quadratically with `density_samples`. The constraint
+Jacobians include this correction. IPOPT receives invalid-density and numerical
+eigensolve failures as rejected trial evaluations rather than aborted starts;
+unrelated errors are still reported.
+
+The scalar simple-eigenvalue derivatives used by notebook gradient checks live
+in `spectral_geometry.reference_gradients`. They remain re-exported from
+`spectral_geometry.multiplicity_aware_optimization` for compatibility, along with
+the notebook helpers `_periodic_theta_derivative`, `_eigenpair_boundary_data`,
+and `_rho_basis`, but are not the active multiplicity-aware optimization method.
+
+## Branch-aware extremal optimization
+
+`optimize_extremal_steklov` retains the projected normalized operator `B` and
+the symmetric parameter derivatives `G[p]`. At a multiple eigenvalue, density
+derivatives use the full Lemma 2.8 bilinear form
+`-sigma * integral(u[i] * u[j] * delta_rho * ds)`, with the boundary-length
+product rule and, for log densities, the exponential chain rule. Geometry
+derivatives use polarized shape formulas; Lemma 2.8 itself concerns density,
+not moving boundaries.
+
+Each update maximizes the minimum eigenvalue of `B + sum(d[p] * G[p])`,
+minus `||d||^2 / 2`, simultaneously at the optimization and independent
+validation resolutions. Retaining `B` preserves nonzero branch gaps rather
+than treating a split cluster as exactly multiple. Orthogonal basis rotations
+conjugate the entire matrix model and do not change this strictly concave
+parameter-space problem.
+
+Trial steps must preserve feasibility and improve recomputed eigenvalues.
+The SDP objective, spectral blocks, and feasibility rows are numerically
+equilibrated for small-step accuracy. Dual multipliers are converted back to
+the original units before checking the unchanged primal/dual gap threshold;
+alternative valid bounds that zero inactive or all inequality multipliers can
+eliminate accumulated dual noise. Solver status alone never certifies a step.
+If Clarabel misses the certificate threshold, an equivalent parameter-wise
+step scaling is retried before falling back to SCS; every retry must satisfy
+the same original-unit certificate.
+Weighted subspace principal angles, overlap singular values, cluster separation,
+and projected boundary residuals are recorded in `result.history`. An unresolved
+cluster cutoff is rejected instead of silently truncating a multiple eigenvalue.
+
+For domains with at least two holes, a nearly multiple cluster can stall when
+linear spectral steps split the eigenvalues and repeatedly require tiny
+backtracking steps. The optimizer then uses curvature estimated from the
+analytic derivative matrices in an aligned eigenspace, takes a
+multiplicity-tangent Newton step, and restores the cluster nonlinearly. Bounds,
+density feasibility, and ascent at both resolutions are checked before accepting
+it. Accepted accelerated steps are recorded as `step_method="cluster_newton"`
+in `result.history`; unavailable acceleration is reported explicitly and falls
+back to safeguarded spectral ascent.
+
+`result.optimality` is `sqrt(2 * U)`, where `U` is a dual upper bound on the
+regularized spectral model's possible gain. This certificate always uses the
+original step radius, not a shrunken acceptance radius. It is a local,
+finite-parameter model certificate, **not** a proof of global or continuum
+optimality. `result.success` additionally requires relative cluster spread
+below `cluster_tolerance` (default `1e-6`) and independent eigenvalue, subspace,
+and boundary-residual validation. Iteration limits or tiny rejected steps do
+not count as convergence.
+Acceleration changes only the proposed steps: the stationarity certificate
+still uses the original regularized SDP model and step radius.
+
+## Known limitations
+
+The catenoid passes the geometric checks to numerical precision. The existing
+near-extremal b=3 fixture is stable under increased eigenproblem and quadrature
+resolution, but is **not** a paper-accuracy surface: its independent sphere error
+is about 0.091, mean curvature about 0.169, and boundary angle error about
+3.20 degrees. The validator reports these failures rather than treating a low
+sampled fitting objective as proof of validity.
+
+The branch-awareness defect is fixed and covered by rotation, directional
+splitting, and split-cluster convergence tests. Seeded multistart, warm starts,
+configurable staged budgets, adaptive input schedules, and density-mode scaling
+are implemented. Curvature acceleration has also verified local b=3
+stationarity and reconstruction from the stalled warm start at `L=1600, M=32`,
+but a paper-accuracy b=3 optimized surface is still outstanding.
+The existing approximate b=3 fixture is not replaced by the optimizer regression
+tests. See the completion table and remaining acceptance criteria in
+[remaining-project-fixes.md](./remaining-project-fixes.md).
