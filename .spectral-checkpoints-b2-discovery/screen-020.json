@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "signature": "07fac414e8a49146251999e8242123187dcfe2c99c94ffc2f91ca3e36d9e3ff3",
+  "candidate_index": 20,
+  "family": "ring",
+  "failure": {
+    "start_index": 20,
+    "error_type": "UnseparatedClusterError",
+    "message": "The active cluster is not separated from the next eigenvalue; increase cluster_size.",
+    "stage": "screening"
+  }
+}

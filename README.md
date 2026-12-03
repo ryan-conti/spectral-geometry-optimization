@@ -150,6 +150,9 @@ seeded perturbations of its centers, radii, and density coefficients. Starts run
 in separate worker processes by default, with at most four workers. Completed
 presolve and resolution stages are checkpointed when `checkpoint_dir` is set;
 rerunning with `resume=True` continues from the latest usable checkpoint.
+If the final SDP stage stops at its iteration cap, `final_stage_restarts=N`
+warm-restarts that stage up to `N` times within the same run, so a single job
+can reach convergence without manual checkpoint resumes.
 Checkpoint metadata includes a schema version and a signature of the seed and
 solver configuration, so incompatible checkpoints are not resumed. An aborted
 start also writes `start-NNN-failure.json` with its stage, exception type, and
@@ -169,6 +172,23 @@ Passing an existing `Omega` continues to perform only Equation (18)
 reconstruction, without rerunning the extremal optimizer.
 
 ## Cold-start discovery
+
+The notebook's b=2, b=3, and b=4 reconstruction cells all run discovery without
+using previously optimized domains. Each cell calls `solver_run_options(b)` at
+its start to clear all screening, stage, and failure checkpoints in its own
+checkpoint directory by default. This happens only once, before optimization;
+new checkpoints and stage resume remain enabled throughout the run.
+Run the shared reconstruction-import/setup cell before any reconstruction cell;
+b=4 does not require running b=3 first.
+
+To keep checkpoints and resume a previous cell run, use
+`solver_run_options(b, cold_start=False)`, or set `SPECTRAL_COLD_START=0` before
+running the cell. For batch jobs, use
+`SPECTRAL_COLD_START=0 sbatch run_solver.sh` (`FRESH_START=0` is a compatibility
+alias). `SPECTRAL_RESUME` independently controls checkpoint loading and defaults
+to enabled; setting it to `0` does not delete checkpoints. `SPECTRAL_WORKERS`
+controls parallel worker count (unset or `0` uses the library default; the batch
+script defaults to eight).
 
 Warm starts and seeded perturbations only explore the basin of the supplied
 domain. `optimizer="discovery"` instead performs a cold start intended for

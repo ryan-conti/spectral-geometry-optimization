@@ -1082,3 +1082,145 @@ def test_hybrid_falls_back_when_presolve_handoff_fails_validation(monkeypatch):
     np.testing.assert_allclose(sdp_centers[0], centers)
     assert result.presolve.handoff_validation_fallback
     assert "unresolvable at the validation resolution" in result.presolve.message
+
+
+def _make_skip_presolve_fakes(monkeypatch, sdp_results):
+    """Skip the presolve and pop prepared SDP results per call."""
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (
+            np.array([2., 2., 2.]),
+            np.zeros((3, len(params))),
+        ),
+    )
+    sdp_calls = []
+
+    def fake_sdp(start_centers, start_radii, start_rho, **options):
+        index = min(len(sdp_calls), len(sdp_results) - 1)
+        sdp_calls.append(options)
+        value, success = sdp_results[index]
+        params = pack_params(start_centers, start_radii, start_rho)
+        return OptimizeResult(
+            x=np.concatenate((params, [value])),
+            fun=-value,
+            success=success,
+            status=0 if success else 1,
+            message=(
+                "verified" if success
+                else "Maximum spectral iterations reached."
+            ),
+            nit=1,
+            centers=start_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                start_centers, start_radii, start_rho, "log_fourier"
+            ),
+            nonsmooth_optimality_verified=success,
+            cluster_relative_spread=0.,
+            resolution_validation={"passed": success},
+        )
+
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov",
+        fake_sdp,
+    )
+    return sdp_calls
+
+
+def test_final_stage_restarts_until_converged(monkeypatch, tmp_path):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+    sdp_calls = _make_skip_presolve_fakes(
+        monkeypatch,
+        [(2., False), (2.5, False), (3., True)],
+    )
+
+    result = optimize_extremal_steklov_hybrid(
+        centers,
+        radii,
+        rho,
+        num_starts=1,
+        parallel_workers=1,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(2,),
+        density_parameterization="log_fourier",
+        checkpoint_dir=tmp_path,
+        progress=False,
+        final_stage_restarts=3,
+    )
+
+    assert result.success
+    assert len(sdp_calls) == 3
+    assert result.fun == -3.
+
+
+def test_final_stage_restarts_stop_without_progress(monkeypatch):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+    sdp_calls = _make_skip_presolve_fakes(monkeypatch, [(2., False)])
+
+    result = optimize_extremal_steklov_hybrid(
+        centers,
+        radii,
+        rho,
+        num_starts=1,
+        parallel_workers=1,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(2,),
+        density_parameterization="log_fourier",
+        progress=False,
+        final_stage_restarts=5,
+    )
+
+    # One restart detects that the capped stage made no progress and stops.
+    assert not result.success
+    assert len(sdp_calls) == 2
+
+
+def test_broken_process_pool_reruns_starts_serially(monkeypatch):
+    from concurrent.futures import Future
+    from concurrent.futures.process import BrokenProcessPool
+
+    class _BrokenPoolExecutor:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        def submit(self, function, worker):
+            future = Future()
+            future.set_exception(
+                BrokenProcessPool(
+                    "A process in the process pool was terminated abruptly"
+                )
+            )
+            return future
+
+    monkeypatch.setattr(
+        eigenvalue_optimization, "ProcessPoolExecutor", _BrokenPoolExecutor
+    )
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+    sdp_calls = _make_skip_presolve_fakes(monkeypatch, [(2., True)])
+
+    result = optimize_extremal_steklov_hybrid(
+        centers,
+        radii,
+        rho,
+        num_starts=2,
+        parallel_workers=2,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(1,),
+        density_parameterization="log_fourier",
+        progress=False,
+    )
+
+    # Every pooled future broke, so both starts rerun serially in-process.
+    assert result.success
+    assert result.num_successful_starts == 2
+    assert len(sdp_calls) == 2

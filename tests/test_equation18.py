@@ -77,6 +77,7 @@ def test_automatic_example_reconstruction_wiring(monkeypatch):
         "checkpoint_dir": None,
         "resume": True,
         "progress": True,
+        "final_stage_restarts": 0,
         "cluster_size": 3,
         "L": 1600,
         "M": 32,

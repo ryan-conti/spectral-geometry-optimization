@@ -1,9 +1,11 @@
 import hashlib
 import json
+import multiprocessing
 import os
 import sys
 from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +52,7 @@ class HybridStartOptions:
     presolver_batch_size: int = 100
     density_coefficient_schedule: tuple[int, ...] = (1,)
     presolver_feasibility_margin: float = 1e-6
+    final_stage_restarts: int = 0
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,18 @@ def default_resolution_schedule(L, M):
                 (level_L, level_M, 2 * level_L + 1, level_M + 6)
             )
     return candidates
+
+
+def _validate_final_stage_restarts(final_stage_restarts):
+    if (
+        not isinstance(final_stage_restarts, (int, np.integer))
+        or isinstance(final_stage_restarts, bool)
+        or final_stage_restarts < 0
+    ):
+        raise ValueError(
+            "final_stage_restarts must be a nonnegative integer."
+        )
+    return int(final_stage_restarts)
 
 
 def _validate_resolution_schedule(schedule):
@@ -689,6 +704,55 @@ def _make_handoff_result(
     )
 
 
+def _run_sdp_level(
+    centers,
+    radii,
+    rho_coeffs,
+    level_index,
+    worker,
+    stage_results,
+    signature,
+):
+    options = worker.options
+    level = options.schedule[level_index]
+    coefficient_count = options.density_coefficient_schedule[
+        min(level_index, len(options.density_coefficient_schedule) - 1)
+    ]
+    rho_coeffs = _pad_density_coefficients(
+        rho_coeffs, coefficient_count
+    )
+    try:
+        final = optimize_extremal_steklov(
+            centers,
+            radii,
+            rho_coeffs,
+            cluster_size=options.cluster_size,
+            L=level.L,
+            M=level.M,
+            validation_L=level.validation_L,
+            validation_M=level.validation_M,
+            density_samples=options.density_samples,
+            density_parameterization=options.density_parameterization,
+            maxiter=options.sdp_maxiter[
+                min(level_index, len(options.sdp_maxiter) - 1)
+            ],
+        )
+    except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
+        raise _HybridStageError(
+            f"resolution-{level_index}", error
+        ) from error
+    final.density_coefficient_count = rho_coeffs.shape[1]
+    stage_results.append(final)
+    _checkpoint_result(
+        options.checkpoint_dir,
+        worker.start_index,
+        f"resolution-{level_index}",
+        final,
+        signature,
+    )
+    return final
+
+
 def _run_sdp_continuation(
     centers,
     radii,
@@ -701,47 +765,40 @@ def _run_sdp_continuation(
     options = worker.options
     final = None
     for level_index in range(level_start, len(options.schedule)):
-        level = options.schedule[level_index]
-        coefficient_count = options.density_coefficient_schedule[
-            min(level_index, len(options.density_coefficient_schedule) - 1)
-        ]
-        rho_coeffs = _pad_density_coefficients(
-            rho_coeffs, coefficient_count
-        )
-        try:
-            final = optimize_extremal_steklov(
-                centers,
-                radii,
-                rho_coeffs,
-                cluster_size=options.cluster_size,
-                L=level.L,
-                M=level.M,
-                validation_L=level.validation_L,
-                validation_M=level.validation_M,
-                density_samples=options.density_samples,
-                density_parameterization=options.density_parameterization,
-                maxiter=options.sdp_maxiter[
-                    min(level_index, len(options.sdp_maxiter) - 1)
-                ],
-            )
-        except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
-            raise _HybridStageError(
-                f"resolution-{level_index}", error
-            ) from error
-        final.density_coefficient_count = rho_coeffs.shape[1]
-        stage_results.append(final)
-        _checkpoint_result(
-            options.checkpoint_dir,
-            worker.start_index,
-            f"resolution-{level_index}",
-            final,
-            signature,
+        final = _run_sdp_level(
+            centers, radii, rho_coeffs, level_index, worker,
+            stage_results, signature,
         )
         centers, radii, rho_coeffs = (
             final.centers,
             final.radii,
             final.rho_coeffs,
         )
+    # Warm-restart the final stage when it stops at the iteration cap, so a
+    # single run can reach convergence instead of requiring manual resumes.
+    final_level_index = len(options.schedule) - 1
+    restarts = 0
+    while (
+        final is not None
+        and not bool(final.success)
+        and restarts < options.final_stage_restarts
+    ):
+        previous_fun = float(final.fun)
+        final = _run_sdp_level(
+            centers, radii, rho_coeffs, final_level_index, worker,
+            stage_results, signature,
+        )
+        centers, radii, rho_coeffs = (
+            final.centers,
+            final.radii,
+            final.rho_coeffs,
+        )
+        restarts += 1
+        improvement = previous_fun - float(final.fun)
+        if not bool(final.success) and improvement <= (
+            1e-12 * max(1., abs(previous_fun))
+        ):
+            break
     return final
 
 
@@ -975,6 +1032,7 @@ def optimize_extremal_steklov_hybrid(
     sdp_maxiter=(50, 100, 300), density_coefficient_schedule=None,
     density_samples=128, density_parameterization="log_fourier",
     checkpoint_dir=None, resume=True, progress=True,
+    final_stage_restarts=0,
 ):
     """Run parallel epigraph presolves followed by staged SDP verification."""
     if (
@@ -1042,6 +1100,9 @@ def optimize_extremal_steklov_hybrid(
         density_parameterization=density_parameterization,
         checkpoint_dir=checkpoint_dir,
         resume=bool(resume),
+        final_stage_restarts=_validate_final_stage_restarts(
+            final_stage_restarts
+        ),
     )
     worker_inputs = [
         HybridWorkerInput(
@@ -1059,32 +1120,61 @@ def optimize_extremal_steklov_hybrid(
     )
 
 
+def _run_workers_in_pool(function, workers, parallel_workers):
+    """Run workers in spawned processes, isolating fork-unsafe thread state.
+
+    Forked workers inherit initialized BLAS/IPOPT/Jupyter threads and can die
+    abruptly; ``spawn`` avoids that, and any worker whose process is still
+    lost to an abrupt pool failure is returned for a serial in-process rerun.
+    """
+    outcomes = []
+    broken = []
+    with ProcessPoolExecutor(
+        max_workers=parallel_workers,
+        mp_context=multiprocessing.get_context("spawn"),
+    ) as executor:
+        futures = {}
+        for worker in workers:
+            try:
+                futures[executor.submit(function, worker)] = worker
+            except BrokenProcessPool:
+                broken.append(worker)
+        for future in as_completed(futures):
+            worker = futures[future]
+            try:
+                outcomes.append((worker, future.result(), None))
+            except BrokenProcessPool:
+                broken.append(worker)
+            except (RuntimeError, ValueError) as error:
+                outcomes.append((worker, None, error))
+    return outcomes, broken
+
+
 def _execute_hybrid_starts(
     worker_inputs, parallel_workers, progress, total_starts,
 ):
     records = []
-    if parallel_workers == 1:
-        for worker in worker_inputs:
-            record = _run_hybrid_start(worker)
+    serial = list(worker_inputs)
+    if parallel_workers > 1:
+        outcomes, serial = _run_workers_in_pool(
+            _run_hybrid_start, worker_inputs, parallel_workers
+        )
+        for worker, record, error in outcomes:
+            if error is not None:
+                record = _failure_record(worker.start_index, [], error)
             records.append(record)
             if progress:
                 _report_start_progress(record, total_starts)
-    else:
-        with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
-            futures = {
-                executor.submit(_run_hybrid_start, worker): worker.start_index
-                for worker in worker_inputs
-            }
-            for future in as_completed(futures):
-                start_index = futures[future]
-                try:
-                    records.append(future.result())
-                except (RuntimeError, ValueError) as error:
-                    records.append(
-                        _failure_record(start_index, [], error)
-                    )
-                if progress:
-                    _report_start_progress(records[-1], total_starts)
+        if serial and progress:
+            print(
+                "The process pool terminated abruptly; rerunning "
+                f"{len(serial)} start(s) serially in-process."
+            )
+    for worker in sorted(serial, key=lambda item: item.start_index):
+        record = _run_hybrid_start(worker)
+        records.append(record)
+        if progress:
+            _report_start_progress(record, total_starts)
     records.sort(key=lambda record: record.start_index)
     return records
 
@@ -1367,25 +1457,31 @@ def _screen_candidates(
         for worker in pending:
             finish(_run_screening_candidate(worker))
     else:
-        with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
-            futures = {
-                executor.submit(_run_screening_candidate, worker): worker
-                for worker in pending
-            }
-            for future in as_completed(futures):
-                worker = futures[future]
-                try:
-                    record = future.result()
-                except (RuntimeError, ValueError) as error:
-                    record = ScreeningRecord(
-                        candidate_index=worker.candidate_index,
-                        family=worker.family,
-                        result=None,
-                        failure=StartFailure.from_error(
-                            worker.candidate_index, error, stage="screening"
-                        ),
-                    )
-                finish(record)
+        outcomes, broken = _run_workers_in_pool(
+            _run_screening_candidate, pending, parallel_workers
+        )
+        for worker, record, error in outcomes:
+            if error is not None:
+                record = ScreeningRecord(
+                    candidate_index=worker.candidate_index,
+                    family=worker.family,
+                    result=None,
+                    failure=StartFailure.from_error(
+                        worker.candidate_index, error, stage="screening"
+                    ),
+                )
+            finish(record)
+        if broken:
+            if progress:
+                print(
+                    "The process pool terminated abruptly; rerunning "
+                    f"{len(broken)} screening candidate(s) serially "
+                    "in-process."
+                )
+            for worker in sorted(
+                broken, key=lambda item: item.candidate_index
+            ):
+                finish(_run_screening_candidate(worker))
     ordered = [records[index] for index in sorted(records)]
     if progress:
         _report_screening_summary(ordered)
@@ -1486,6 +1582,7 @@ def discover_extremal_steklov_hybrid(
     sdp_maxiter=(50, 100, 300), density_coefficient_schedule=None,
     density_samples=128, density_parameterization="log_fourier",
     checkpoint_dir=None, resume=True, progress=True,
+    final_stage_restarts=0,
 ):
     """Discover extremal domains without a warm start.
 
@@ -1608,6 +1705,9 @@ def discover_extremal_steklov_hybrid(
         checkpoint_dir=checkpoint_dir,
         resume=bool(resume),
         presolver_feasibility_margin=presolve_feasibility_margin,
+        final_stage_restarts=_validate_final_stage_restarts(
+            final_stage_restarts
+        ),
     )
     # Promote resolvable basins in waves of top_k; if an entire wave fails,
     # fall back to the next-best distinct basins instead of aborting.

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "signature": "a0db2ad7b0785fbf580e28f86b49f88cb49cfc33f6881f875da47af57d223dfb",
+  "candidate_index": 18,
+  "family": "ring",
+  "success": true,
+  "message": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).'",
+  "fun": -10.474775463430435
+}

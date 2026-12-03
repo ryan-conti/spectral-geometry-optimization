@@ -64,6 +64,7 @@ class ExtremalOptimizationOptions:
     structural_asymmetry: float = 0.03
     basin_tolerance: float = 0.02
     presolve_feasibility_margin: float = 0.05
+    final_stage_restarts: int = 0
 
 def sample_equation_18_boundary(
     omega, coefficients, M, num_points, return_density=False, angular_offset=0.0,
@@ -420,6 +421,7 @@ def optimize_free_boundary_domain(
             checkpoint_dir=options.checkpoint_dir,
             resume=options.resume,
             progress=options.progress,
+            final_stage_restarts=options.final_stage_restarts,
             cluster_size=options.cluster_size,
             L=options.L,
             M=options.M,
@@ -507,6 +509,7 @@ def _discover_free_boundary_domain(b, initial_omega, options):
         checkpoint_dir=options.checkpoint_dir,
         resume=options.resume,
         progress=options.progress,
+        final_stage_restarts=options.final_stage_restarts,
     )
 
 
@@ -601,7 +604,7 @@ def reconstruct_free_boundary_surface(
     radius_perturbation=.15, density_perturbation=.15, num_candidates=32,
     top_k=3, screening_L=400, screening_M=12, screening_maxiter=60,
     screening_tolerance=1e-4, structural_asymmetry=.03, basin_tolerance=.02,
-    presolve_feasibility_margin=.05,
+    presolve_feasibility_margin=.05, final_stage_restarts=0,
 ):
     """Optimize and reconstruct an example, or reconstruct a supplied domain.
 
@@ -616,7 +619,9 @@ def reconstruct_free_boundary_surface(
     ring and center-plus-ring candidates are screened at coarse resolution and
     the best distinct basins are promoted to the full pipeline, so
     ``initial_omega`` must be omitted. Passing a domain as ``b`` preserves the
-    reconstruction-only workflow.
+    reconstruction-only workflow. ``final_stage_restarts`` warm-restarts the
+    final SDP stage up to that many times when it stops at the iteration cap,
+    so a single run can reach convergence without manual checkpoint resumes.
     """
     if not isinstance(b, Integral) or isinstance(b, bool):
         if initial_omega is not None:
@@ -673,6 +678,7 @@ def reconstruct_free_boundary_surface(
         structural_asymmetry=structural_asymmetry,
         basin_tolerance=basin_tolerance,
         presolve_feasibility_margin=presolve_feasibility_margin,
+        final_stage_restarts=final_stage_restarts,
     )
     reconstruction_options = ReconstructionOptions(
         L=L,
