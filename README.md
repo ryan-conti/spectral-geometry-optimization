@@ -198,6 +198,13 @@ to enabled; setting it to `0` does not delete checkpoints. `SPECTRAL_WORKERS`
 controls parallel worker count (unset or `0` uses the library default; the batch
 script defaults to eight).
 
+Hazel batch runs stream each notebook cell's labeled progress, printed output,
+and text representations to `solver.<jobid>.out`. Cell warnings and plain-text
+tracebacks go to `solver.<jobid>.err`; rich outputs remain in the notebook.
+The executed notebook is saved on success. On failure the job exits nonzero and
+the existing notebook is left unchanged; checkpoints remain available for
+resuming with `SPECTRAL_COLD_START=0`.
+
 Warm starts and seeded perturbations only explore the basin of the supplied
 domain. `optimizer="discovery"` instead performs a cold start intended for
 finding extremal surfaces that are not already known, so it rejects

@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-notebook = ["pandas>=2", "jinja2>=3", "ipython>=8", "ipykernel>=6"]
+notebook = ["pandas>=2", "jinja2>=3", "ipython>=8", "ipykernel>=6", "nbclient>=0.10", "nbformat>=5"]
 test = ["pytest>=7"]
 
 [tool.setuptools.packages.find]

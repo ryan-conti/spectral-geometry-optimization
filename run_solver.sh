@@ -28,10 +28,9 @@ if [ ! -x "$PYTHON" ]; then
     exit 1
 fi
 
-# Bootstrap notebook-execution dependencies if the environment lacks them
-# (fixes "Jupyter command `jupyter-nbconvert` not found").
-"$PYTHON" -c "import nbconvert, ipykernel" 2>/dev/null \
-    || "$PYTHON" -m pip install --quiet nbconvert ipykernel
+# Bootstrap notebook-execution dependencies if the environment lacks them.
+"$PYTHON" -c "import nbformat, ipykernel; from nbclient import NotebookClient; assert 'on_cell_executed' in NotebookClient.class_traits()" 2>/dev/null \
+    || "$PYTHON" -m pip install --quiet 'nbclient>=0.10' nbformat ipykernel
 "$PYTHON" -c "import spectral_geometry" 2>/dev/null \
     || "$PYTHON" -m pip install --quiet -e .
 
@@ -44,6 +43,5 @@ export SPECTRAL_COLD_START="${SPECTRAL_COLD_START:-${FRESH_START:-1}}"
 # (unset or 0 keeps the library default of at most 4 workers).
 export SPECTRAL_WORKERS="${SPECTRAL_WORKERS:-8}"
 
-# `python -m nbconvert` avoids depending on the `jupyter` wrapper script.
-"$PYTHON" -m nbconvert --to notebook --execute --inplace solver.ipynb \
-    --ExecutePreprocessor.timeout=-1
+# Stream cell output while retaining the executed notebook on success.
+"$PYTHON" -u run_notebook.py solver.ipynb

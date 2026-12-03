@@ -336,6 +336,7 @@ def _ipopt_epigraph_solve(model, variables, lower, upper, maxiter, tolerance):
                     "max_iter": maxiter,
                     "tol": tolerance,
                     "print_level": 0,
+                    "sb": "yes",
                 },
             )
     except (ImportError, OSError) as error:
