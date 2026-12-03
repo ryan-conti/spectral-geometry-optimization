@@ -1,9 +1,12 @@
 {
   "schema_version": 1,
-  "signature": "7066598f2d0ad1803597de46cb9774172b88340c3f8d57c84b663200cdddf532",
+  "signature": "e32c449507d31fbff6fcbced6fa0ab4ecb669443f2943d9bd1a81fe05bded20a",
   "candidate_index": 3,
   "family": "center_ring",
-  "success": false,
-  "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
-  "fun": -8.844805573379134
+  "failure": {
+    "start_index": 3,
+    "error_type": "BrokenProcessPool",
+    "message": "A process in the process pool was terminated abruptly while the future was running or pending.",
+    "stage": "screening"
+  }
 }
