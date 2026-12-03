@@ -52,7 +52,7 @@ class HybridStartOptions:
     presolver_batch_size: int = 100
     density_coefficient_schedule: tuple[int, ...] = (1,)
     presolver_feasibility_margin: float = 1e-6
-    final_stage_restarts: int = 0
+    final_stage_restarts: int | None = 0
 
 
 @dataclass(frozen=True)
@@ -95,13 +95,15 @@ def default_resolution_schedule(L, M):
 
 
 def _validate_final_stage_restarts(final_stage_restarts):
+    if final_stage_restarts is None:
+        return None
     if (
         not isinstance(final_stage_restarts, (int, np.integer))
         or isinstance(final_stage_restarts, bool)
         or final_stage_restarts < 0
     ):
         raise ValueError(
-            "final_stage_restarts must be a nonnegative integer."
+            "final_stage_restarts must be a nonnegative integer or None."
         )
     return int(final_stage_restarts)
 
@@ -774,14 +776,16 @@ def _run_sdp_continuation(
             final.radii,
             final.rho_coeffs,
         )
-    # Warm-restart the final stage when it stops at the iteration cap, so a
-    # single run can reach convergence instead of requiring manual resumes.
+    # Warm-restart a nonconverged final stage while it continues to improve.
     final_level_index = len(options.schedule) - 1
     restarts = 0
     while (
         final is not None
         and not bool(final.success)
-        and restarts < options.final_stage_restarts
+        and (
+            options.final_stage_restarts is None
+            or restarts < options.final_stage_restarts
+        )
     ):
         previous_fun = float(final.fun)
         final = _run_sdp_level(
@@ -1709,8 +1713,7 @@ def discover_extremal_steklov_hybrid(
             final_stage_restarts
         ),
     )
-    # Promote resolvable basins in waves of top_k; if an entire wave fails,
-    # fall back to the next-best distinct basins instead of aborting.
+    # Continue to the next wave unless one start actually converged.
     first_level = schedule[0]
     remaining = iter(basins)
     promoted = []
@@ -1758,11 +1761,14 @@ def discover_extremal_steklov_hybrid(
         )
         promoted.extend(wave)
         all_records.extend(records)
-        if any(record.result is not None for record in records):
+        if any(
+            record.result is not None and record.result.success
+            for record in records
+        ):
             break
         if progress:
             print(
-                "Every promoted start in this wave failed; "
+                "No promoted start in this wave converged; "
                 "promoting the next distinct basins."
             )
     if not promoted:

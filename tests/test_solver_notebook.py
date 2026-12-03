@@ -58,6 +58,8 @@ def test_reconstruction_cell_cold_starts_independently(notebook_run, b):
         assert options["b"] == b
         assert options["optimizer"] == "discovery"
         assert "initial_omega" not in options
+        if b == 3:
+            assert options["final_stage_restarts"] is None
         new_checkpoint.write_text("new")
         calls.append(options)
         return SimpleNamespace(

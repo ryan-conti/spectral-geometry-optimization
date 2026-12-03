@@ -64,7 +64,7 @@ class ExtremalOptimizationOptions:
     structural_asymmetry: float = 0.03
     basin_tolerance: float = 0.02
     presolve_feasibility_margin: float = 0.05
-    final_stage_restarts: int = 0
+    final_stage_restarts: int | None = 0
 
 def sample_equation_18_boundary(
     omega, coefficients, M, num_points, return_density=False, angular_offset=0.0,
@@ -620,8 +620,9 @@ def reconstruct_free_boundary_surface(
     the best distinct basins are promoted to the full pipeline, so
     ``initial_omega`` must be omitted. Passing a domain as ``b`` preserves the
     reconstruction-only workflow. ``final_stage_restarts`` warm-restarts the
-    final SDP stage up to that many times when it stops at the iteration cap,
-    so a single run can reach convergence without manual checkpoint resumes.
+    final SDP stage up to that many times, or without a count limit if set to
+    ``None``. Restarts stop when the objective no longer improves meaningfully;
+    convergence still requires the usual certificates and validation.
     """
     if not isinstance(b, Integral) or isinstance(b, bool):
         if initial_omega is not None:

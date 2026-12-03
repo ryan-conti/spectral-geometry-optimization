@@ -975,6 +975,56 @@ def test_discovery_promotes_next_basins_after_total_wave_failure(
     assert len(result.start_failures) == 2
 
 
+def test_discovery_promotes_next_basins_after_unconverged_wave(
+    monkeypatch, tmp_path
+):
+    candidates = [
+        _discovery_candidate(.3, .10),
+        _discovery_candidate(.45, .12),
+        _discovery_candidate(.45001, .12),
+        _discovery_candidate(.6, .08),
+    ]
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.generate_structured_candidates",
+        lambda *args, **kwargs: (candidates, ["ring", "center_ring", "ring", "ring"]),
+    )
+    fake_presolve, fake_sdp = _discovery_fakes(
+        {.10: -1., .12: -3., .08: -2.},
+    )
+
+    def sdp_with_unconverged_wave(centers, radii, rho, **options):
+        result = fake_sdp(centers, radii, rho, **options)
+        if round(float(radii[0]), 2) != .10:
+            result.success = False
+            result.message = "Maximum spectral iterations reached."
+            result.nonsmooth_optimality_verified = False
+        return result
+
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (np.array([2., 2., 2.]), np.zeros((3, len(params)))),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_cluster",
+        lambda params, *args: np.ones(3),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov_epigraph",
+        fake_presolve,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov",
+        sdp_with_unconverged_wave,
+    )
+
+    result = _run_discovery(tmp_path)
+
+    assert result.success
+    assert result.promoted_candidate_indices == [1, 3, 0]
+    assert result.best_start_index == 2
+    assert len(result.start_results) == 3
+
+
 def test_epigraph_presolver_enforces_feasibility_margin():
     centers = np.array([[0.7, 0.]])
     radii = np.array([0.25])
@@ -1174,6 +1224,55 @@ def test_final_stage_restarts_stop_without_progress(monkeypatch):
     )
 
     # One restart detects that the capped stage made no progress and stops.
+    assert not result.success
+    assert len(sdp_calls) == 2
+
+
+def test_unlimited_final_stage_restarts_can_exceed_fixed_budget(monkeypatch, tmp_path):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+    sdp_calls = _make_skip_presolve_fakes(
+        monkeypatch, [(float(i), False) for i in range(1, 8)] + [(8., True)]
+    )
+
+    result = optimize_extremal_steklov_hybrid(
+        centers,
+        radii,
+        rho,
+        num_starts=1,
+        parallel_workers=1,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(2,),
+        density_parameterization="log_fourier",
+        checkpoint_dir=tmp_path,
+        progress=False,
+        final_stage_restarts=None,
+    )
+
+    assert result.success
+    assert len(sdp_calls) == 8
+    assert result.fun == -8.
+    assert (tmp_path / "start-000-resolution-0.npz").exists()
+
+
+def test_unlimited_final_stage_restarts_stop_on_stagnation(monkeypatch):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+    sdp_calls = _make_skip_presolve_fakes(monkeypatch, [(2., False)])
+
+    result = optimize_extremal_steklov_hybrid(
+        centers,
+        radii,
+        rho,
+        num_starts=1,
+        parallel_workers=1,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(2,),
+        density_parameterization="log_fourier",
+        progress=False,
+        final_stage_restarts=None,
+    )
+
     assert not result.success
     assert len(sdp_calls) == 2
 

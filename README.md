@@ -150,9 +150,13 @@ seeded perturbations of its centers, radii, and density coefficients. Starts run
 in separate worker processes by default, with at most four workers. Completed
 presolve and resolution stages are checkpointed when `checkpoint_dir` is set;
 rerunning with `resume=True` continues from the latest usable checkpoint.
-If the final SDP stage stops at its iteration cap, `final_stage_restarts=N`
+If the final SDP stage does not converge, `final_stage_restarts=N`
 warm-restarts that stage up to `N` times within the same run, so a single job
-can reach convergence without manual checkpoint resumes.
+can reach convergence without manual checkpoint resumes. Set
+`final_stage_restarts=None` to continue without a restart-count limit, stopping
+when the run converges or a restart makes no meaningful objective improvement.
+Failures, rejected steps and validation failures still do not count as
+convergence.
 Checkpoint metadata includes a schema version and a signature of the seed and
 solver configuration, so incompatible checkpoints are not resumed. An aborted
 start also writes `start-NNN-failure.json` with its stage, exception type, and
@@ -180,6 +184,10 @@ checkpoint directory by default. This happens only once, before optimization;
 new checkpoints and stage resume remain enabled throughout the run.
 Run the shared reconstruction-import/setup cell before any reconstruction cell;
 b=4 does not require running b=3 first.
+The b=3 cell uses unlimited final-stage restarts while the objective keeps
+improving, and discovery tries further distinct basins if a wave yields no
+certified convergence. Convergence is not guaranteed: stalled or failed starts,
+exhausted candidates, and external job time limits can still prevent it.
 
 To keep checkpoints and resume a previous cell run, use
 `solver_run_options(b, cold_start=False)`, or set `SPECTRAL_COLD_START=0` before
@@ -227,8 +235,8 @@ hybrid pipeline described above. Before promotion, each basin is checked to be
 quadrature-resolvable at the first stage's optimization and validation
 resolutions; unresolvable basins (for example holes too close to the outer
 boundary for the staged `L` and `M`) are skipped and reported in
-`unresolvable_candidate_indices`. If every start in a promoted wave fails, the
-next-best distinct basins are promoted instead of aborting. Screening results
+`unresolvable_candidate_indices`. If no start in a promoted wave converges, the
+next-best distinct basins are promoted. Screening results
 are checkpointed as `screen-NNN` files alongside the promoted `start-NNN`
 stages. The aggregate result adds `screening_results`,
 `promoted_candidate_indices`, `promoted_families`, and
