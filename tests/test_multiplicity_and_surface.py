@@ -199,8 +199,9 @@ def test_incomplete_spectral_subproblem_fails_explicitly():
         )
 
 
-def test_optimizer_can_progress_from_narrowly_uncertified_subproblem(
-    monkeypatch,
+@pytest.mark.parametrize("gap", [2e-7, 4e-6])
+def test_optimizer_can_progress_from_uncertified_subproblem(
+    monkeypatch, gap,
 ):
     from spectral_geometry import multiplicity_aware_optimization as optimizer
 
@@ -212,7 +213,7 @@ def test_optimizer_can_progress_from_narrowly_uncertified_subproblem(
         calls += 1
         result = solve(*args, **kwargs)
         if calls == 1:
-            result.gap = 2e-7
+            result.gap = gap
             raise optimizer.SpectralSubproblemError(
                 "narrow certificate miss",
                 best_result=result,
@@ -237,6 +238,31 @@ def test_optimizer_can_progress_from_narrowly_uncertified_subproblem(
     assert "uncertified_progress_step" in result.history[0]
     assert result.history[0]["optimality"] == np.inf
     assert result.history[-1]["normalized_value"] >= result.history[0]["normalized_value"]
+
+
+def test_optimizer_stops_cleanly_when_subproblem_has_no_solution(monkeypatch):
+    from spectral_geometry import multiplicity_aware_optimization as optimizer
+
+    def fail(*args, **kwargs):
+        raise optimizer.SpectralSubproblemError("all conic solvers failed")
+
+    monkeypatch.setattr(optimizer, "spectral_ascent_step", fail)
+    result = optimize_extremal_steklov(
+        np.array([[.02, .01]]),
+        np.array([.2]),
+        np.array([[0.], [np.log(2)]]),
+        cluster_size=1,
+        L=120,
+        M=5,
+        validation_L=241,
+        validation_M=8,
+        density_parameterization="log_fourier",
+        maxiter=2,
+    )
+
+    assert not result.success
+    assert "all conic solvers failed" in result.message
+    assert result.spectral_model_gap == np.inf
 
 
 @pytest.mark.parametrize("active_constraint", [False, True])

@@ -290,10 +290,12 @@ alternative valid bounds that zero inactive or all inequality multipliers can
 eliminate accumulated dual noise. Solver status alone never certifies a step.
 If Clarabel misses the certificate threshold, an equivalent parameter-wise
 step scaling is retried before falling back to SCS; every retry must satisfy
-the same original-unit certificate. A candidate that narrowly misses this
-certificate may be used only as an **uncertified progress proposal**. It must
+the same original-unit certificate. A candidate that misses this certificate
+(by any gap) may be used only as an **uncertified progress proposal**. It must
 remain feasible and improve recomputed eigenvalues at both resolutions, and it
-can never satisfy the stationarity stopping test. A later original-radius SDP
+can never satisfy the stationarity stopping test. If every conic solver fails
+without a primal solution, the stage stops with an unsuccessful result instead
+of aborting the start. A later original-radius SDP
 solve must meet the strict certificate before `result.success` can be true.
 Weighted subspace principal angles, overlap singular values, cluster separation,
 and projected boundary residuals are recorded in `result.history`. An unresolved

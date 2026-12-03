@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "signature": "f9999db30fe9e907c5ffd9a28fa2c090a7dc8df78abee96e93dd46275a2bcfd1",
+  "start_index": 2,
+  "error_type": "SpectralSubproblemError",
+  "message": "The spectral subproblem failed: CLARABEL: Solver 'CLARABEL' failed. Try another solver, or solve with verbose=True for more information.; SCS: primal/dual gap 3.892e-06 exceeds 1.000e-07",
+  "stage": "resolution-2"
+}

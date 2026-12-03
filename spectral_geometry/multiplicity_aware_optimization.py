@@ -645,11 +645,17 @@ def optimize_extremal_steklov(
                 progress_optimality_tolerance=optimality_tolerance,
             )
         except SpectralSubproblemError as error:
-            step = error.progress_result()
-            if step is None:
-                raise
-            certified_step = False
+            # Steps are only accepted after a verified eigenvalue increase, so
+            # any primal solution can still be tried; it just cannot certify.
+            step = error.best_result
             record["uncertified_progress_step"] = str(error)
+            if step is None:
+                record.update(optimality=np.inf, spectral_model_gap=np.inf)
+                message = (
+                    f"{error} Nonsmooth optimality is not verified."
+                )
+                break
+            certified_step = False
         optimality = step.optimality if certified_step else np.inf
         record.update(optimality=optimality, spectral_model_gap=step.gap)
         if certified_step and optimality <= optimality_tolerance:
@@ -748,9 +754,9 @@ def optimize_extremal_steklov(
                     progress_only=True,
                 )
             except SpectralSubproblemError as error:
-                progress_step = error.progress_result()
-                if progress_step is None:
-                    raise
+                progress_step = (
+                    error.best_result if error.best_result is not None else step
+                )
                 record["uncertified_progress_step"] = str(error)
         fraction = 1.0
         for _ in range(25):
