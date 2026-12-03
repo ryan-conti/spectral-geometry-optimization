@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "1a97fcaa86a9b2fb487ee49799fd21c443785d47c35bd633044781fc800ea0a9",
+  "start_index": 5,
+  "stage": "resolution-2",
+  "success": true,
+  "message": "Certified first-order stationarity of the constrained spectral model.",
+  "fun": -12.011988775782346,
+  "nit": 1290
+}

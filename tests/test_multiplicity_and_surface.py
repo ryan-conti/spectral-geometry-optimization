@@ -4,6 +4,7 @@ import cvxpy as cp
 from scipy.linalg import qr
 from scipy.optimize import OptimizeResult
 
+from spectral_geometry import multiplicity_aware_optimization
 from spectral_geometry.domain import BoundaryDensityError, Omega, pack_params
 from spectral_geometry.multiplicity_aware_optimization import (
     domain_constraint_values, normalized_eigenvalue_cluster, optimize_extremal_steklov,
@@ -188,11 +189,54 @@ def test_spectral_step_certificate_is_independent_of_constraint_units(units):
 
 
 def test_incomplete_spectral_subproblem_fails_explicitly():
-    with pytest.raises(RuntimeError, match="spectral subproblem"):
+    with pytest.raises(
+        multiplicity_aware_optimization.SpectralSubproblemError,
+        match="spectral subproblem",
+    ):
         spectral_ascent_step(
             [np.zeros((2, 2))], [np.array([[[1., 2.], [2., 1.]]])],
             [-.2], [.2], maxiter=1,
         )
+
+
+def test_optimizer_can_progress_from_narrowly_uncertified_subproblem(
+    monkeypatch,
+):
+    from spectral_geometry import multiplicity_aware_optimization as optimizer
+
+    solve = optimizer.spectral_ascent_step
+    calls = 0
+
+    def fail_first_certificate(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        result = solve(*args, **kwargs)
+        if calls == 1:
+            result.gap = 2e-7
+            raise optimizer.SpectralSubproblemError(
+                "narrow certificate miss",
+                best_result=result,
+                tolerance=1e-7,
+            )
+        return result
+
+    monkeypatch.setattr(optimizer, "spectral_ascent_step", fail_first_certificate)
+    result = optimize_extremal_steklov(
+        np.array([[.02, .01]]),
+        np.array([.2]),
+        np.array([[0.], [np.log(2)]]),
+        cluster_size=1,
+        L=120,
+        M=5,
+        validation_L=241,
+        validation_M=8,
+        density_parameterization="log_fourier",
+        maxiter=2,
+    )
+
+    assert "uncertified_progress_step" in result.history[0]
+    assert result.history[0]["optimality"] == np.inf
+    assert result.history[-1]["normalized_value"] >= result.history[0]["normalized_value"]
 
 
 @pytest.mark.parametrize("active_constraint", [False, True])
@@ -261,6 +305,40 @@ def test_spectral_certificate_failure_retries_equivalent_step_scaling(monkeypatc
     assert result.gap <= 1e-7
 
 
+def test_narrow_progress_step_skips_expensive_scs_away_from_stationarity(
+    monkeypatch,
+):
+    solve = cp.Problem.solve
+    solvers = []
+
+    def inaccurate_clarabel_dual(problem, **options):
+        solvers.append(options["solver"])
+        value = solve(problem, **options)
+        if options["solver"] == cp.CLARABEL:
+            problem.constraints[2].save_dual_value(
+                np.diag([1 - 5e-7, 5e-7])
+            )
+        return value
+
+    monkeypatch.setattr(cp.Problem, "solve", inaccurate_clarabel_dual)
+    with (
+        pytest.warns(RuntimeWarning, match="without an SCS retry"),
+        pytest.raises(
+            multiplicity_aware_optimization.SpectralSubproblemError
+        ) as raised,
+    ):
+        spectral_ascent_step(
+            [np.diag([0., 1.])],
+            [np.array([np.diag([1., 0.])])],
+            [-.2],
+            [.2],
+            progress_optimality_tolerance=1e-5,
+        )
+
+    assert solvers == [cp.CLARABEL, cp.CLARABEL]
+    assert raised.value.progress_result() is not None
+
+
 def test_cluster_must_not_truncate_a_multiple_eigenvalue(catenoid_domain):
     with pytest.raises(UnseparatedClusterError, match="increase cluster_size"):
         eigenspace_spectral_model(catenoid_domain, L=300, M=10, cluster_size=2)
@@ -327,7 +405,9 @@ def test_spectral_optimizer_backtracks_on_invalid_density(monkeypatch):
     from spectral_geometry import multiplicity_aware_optimization
 
     original = multiplicity_aware_optimization.eigenspace_spectral_model
+    original_step = multiplicity_aware_optimization.spectral_ascent_step
     evaluations = 0
+    step_solves = 0
 
     def reject_first_trial(*args, **kwargs):
         nonlocal evaluations
@@ -340,12 +420,24 @@ def test_spectral_optimizer_backtracks_on_invalid_density(monkeypatch):
         multiplicity_aware_optimization, "eigenspace_spectral_model",
         reject_first_trial,
     )
+
+    def count_step_solves(*args, **kwargs):
+        nonlocal step_solves
+        step_solves += 1
+        return original_step(*args, **kwargs)
+
+    monkeypatch.setattr(
+        multiplicity_aware_optimization,
+        "spectral_ascent_step",
+        count_step_solves,
+    )
     result = optimize_extremal_steklov(
         np.array([[.02, .01]]), np.array([.2]), np.array([[0.], [np.log(2)]]),
         cluster_size=1, L=100, M=5, validation_L=201, validation_M=8,
         density_parameterization="log_fourier", maxiter=1,
     )
     assert result.history[0]["rejected_density"] == "invalid trial density"
+    assert step_solves == 2
     assert result.minimum_constraint >= 0
 
 
@@ -369,6 +461,60 @@ def test_small_steps_do_not_certify_optimality(monkeypatch):
     assert not result.success and not result.nonsmooth_optimality_verified
     assert result.optimality == 1
     assert "rejected or too small" in result.message
+
+
+def test_structured_candidates_are_feasible_reproducible_and_cover_families():
+    candidates, families = (
+        multiplicity_aware_optimization.generate_structured_candidates(
+            3, num_candidates=10, random_seed=1
+        )
+    )
+
+    assert len(candidates) == 10 and len(families) == 10
+    assert set(families) == {"ring", "center_ring"}
+    for (centers, radii, rho), family in zip(candidates, families):
+        assert centers.shape == (3, 2)
+        assert radii.shape == (3,)
+        assert rho.shape == (4, 9)
+        params = pack_params(centers, radii, rho)
+        assert np.min(
+            domain_constraint_values(
+                params, 3, 9, density_parameterization="log_fourier"
+            )
+        ) >= 0
+        assert rho[0, 0] == pytest.approx(0)
+        if family == "center_ring":
+            assert np.min(np.linalg.norm(centers, axis=1)) < .15
+
+    repeat, _ = multiplicity_aware_optimization.generate_structured_candidates(
+        3, num_candidates=10, random_seed=1
+    )
+    for first, second in zip(candidates, repeat):
+        for original, repeated in zip(first, second):
+            np.testing.assert_array_equal(original, repeated)
+
+
+def test_structured_candidates_validate_inputs():
+    with pytest.raises(ValueError, match="num_holes"):
+        multiplicity_aware_optimization.generate_structured_candidates(0)
+    with pytest.raises(ValueError, match="odd"):
+        multiplicity_aware_optimization.generate_structured_candidates(
+            2, num_density_coeffs=4
+        )
+
+
+def test_structured_candidates_respect_feasibility_margin():
+    candidates, _ = multiplicity_aware_optimization.generate_structured_candidates(
+        2, num_candidates=6, random_seed=3, feasibility_margin=.05
+    )
+    for centers, radii, rho in candidates:
+        params = pack_params(centers, radii, rho)
+        assert np.min(
+            domain_constraint_values(
+                params, 2, 9, feasibility_margin=.05,
+                density_parameterization="log_fourier",
+            )
+        ) >= 0
 
 
 def test_multistart_generates_feasible_starts_and_selects_best_success(monkeypatch):

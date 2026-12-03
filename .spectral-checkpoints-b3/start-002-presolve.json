@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "signature": "e88008ce43188436b5f3757587ad954544c250addad8439c20e8a8f97f81a704",
+  "signature": "80cb4390f198eed6415305a4dd19f61c8e1a44607ed2fae7104e6897e30ef04e",
   "start_index": 2,
   "stage": "presolve",
-  "success": true,
-  "message": "Resumed from checkpoint stage resolution-1.",
-  "fun": -11.790528282074538,
-  "nit": 0
+  "success": false,
+  "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
+  "fun": -5.040254191290266,
+  "nit": 5000
 }

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "b4490a4f67dad7ab41db7aedd5fdf853e1c23432b207bb532f6798e255c662ea",
+  "start_index": 5,
+  "stage": "presolve",
+  "success": false,
+  "message": "b'Algorithm received an invalid number (such as NaN or Inf) from the NLP; see also option check_derivatives_for_naninf.'",
+  "fun": -5.553801968248406,
+  "nit": 1900
+}

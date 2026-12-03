@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "signature": "10a9915a93e45f845b12b407f8393f367bdde584e3fa85037a269d2588952df6",
+  "candidate_index": 31,
+  "family": "ring",
+  "success": false,
+  "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
+  "fun": -6.6218428759849415
+}

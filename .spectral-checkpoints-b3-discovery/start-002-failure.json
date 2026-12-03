@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "signature": "fbaed3e7382a81f30e5fa09ce9df71e27e57082f29b71ded612a22129a4f99b8",
+  "start_index": 2,
+  "error_type": "LinAlgError",
+  "message": "Boundary quadrature is unresolved (Green symmetry defect 1.439e-04); increase L.",
+  "stage": "resolution-0"
+}

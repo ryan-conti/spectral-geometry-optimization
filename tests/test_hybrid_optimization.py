@@ -138,6 +138,52 @@ def test_epigraph_uses_ipopt_backend(monkeypatch):
     assert result.minimum_constraint >= 0
 
 
+def test_epigraph_hands_off_when_cluster_forms_between_batches(monkeypatch):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+    calls = []
+
+    def clustered(model, variables, lower, upper, maxiter, tolerance):
+        calls.append(maxiter)
+        return OptimizeResult(
+            x=variables,
+            success=False,
+            status=-1,
+            message="iteration batch complete",
+            nit=maxiter,
+        )
+
+    monkeypatch.setattr(
+        eigenvalue_optimization,
+        "_ipopt_epigraph_solve",
+        clustered,
+    )
+    monkeypatch.setattr(
+        eigenvalue_optimization._EpigraphModel,
+        "branches",
+        lambda self, params: (
+            np.array([2.0, 2.0002, 2.0004]),
+            np.zeros((3, len(params))),
+        ),
+    )
+
+    result = optimize_extremal_steklov_epigraph(
+        centers,
+        radii,
+        rho,
+        L=200,
+        M=8,
+        maxiter=500,
+        batch_size=40,
+        density_parameterization="log_fourier",
+    )
+
+    assert calls == [40]
+    assert result.handoff_ready
+    assert result.handoff_reason == "cluster"
+    assert result.nit == 40
+
+
 @pytest.mark.parametrize("callback", ["fun", "jac"])
 @pytest.mark.parametrize("error_type", [
     BoundaryDensityError, np.linalg.LinAlgError, ValueError,
@@ -363,10 +409,13 @@ def test_hybrid_runs_stages_selects_best_and_checkpoints(monkeypatch, tmp_path):
             backend="ipopt",
         )
 
+    density_counts = []
+
     def fake_sdp(start_centers, start_radii, start_rho, **options):
         start_index = len(sdp_calls) // 2
         level_index = len(sdp_calls) % 2
         sdp_calls.append(options)
+        density_counts.append(start_rho.shape[1])
         value = 10 + start_index + .1 * level_index
         params = pack_params(start_centers, start_radii, start_rho)
         return OptimizeResult(
@@ -413,6 +462,7 @@ def test_hybrid_runs_stages_selects_best_and_checkpoints(monkeypatch, tmp_path):
         ],
         presolver_maxiter=2,
         sdp_maxiter=(2, 3),
+        density_coefficient_schedule=(3, 7),
         density_parameterization="log_fourier",
         checkpoint_dir=tmp_path,
         progress=False,
@@ -424,6 +474,7 @@ def test_hybrid_runs_stages_selects_best_and_checkpoints(monkeypatch, tmp_path):
     assert result.parallel_workers == 1
     assert len(presolve_calls) == 2
     assert len(sdp_calls) == 4
+    assert density_counts == [3, 7, 3, 7]
     assert len(list(tmp_path.glob("*.npz"))) == 6
     assert len(list(tmp_path.glob("*.json"))) == 6
 
@@ -568,3 +619,466 @@ def test_hybrid_resumes_from_latest_checkpoint(monkeypatch, tmp_path):
     assert result.success
     assert calls == [(300, 10)]
     assert result.resumed_from == "resolution-0"
+
+
+def test_hybrid_records_failure_stage_in_checkpoint(monkeypatch, tmp_path):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+
+    monkeypatch.setattr(
+        eigenvalue_optimization,
+        "normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (
+            np.ones(3),
+            np.zeros((3, len(params))),
+        ),
+    )
+    monkeypatch.setattr(
+        eigenvalue_optimization,
+        "optimize_extremal_steklov",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("certificate unavailable")
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Every hybrid optimization start failed"):
+        optimize_extremal_steklov_hybrid(
+            centers,
+            radii,
+            rho,
+            num_starts=1,
+            parallel_workers=1,
+            resolution_schedule=[(200, 8, 301, 10)],
+            sdp_maxiter=(1,),
+            density_parameterization="log_fourier",
+            checkpoint_dir=tmp_path,
+            progress=False,
+        )
+
+    metadata = (
+        tmp_path / "start-000-failure.json"
+    ).read_text(encoding="utf-8")
+    assert '"stage": "resolution-0"' in metadata
+    assert '"error_type": "RuntimeError"' in metadata
+    assert "certificate unavailable" in metadata
+
+
+def _discovery_candidate(x, radius):
+    centers = np.array([[x, 0.], [-x, 0.]])
+    radii = np.array([radius, radius])
+    rho = np.zeros((3, 3))
+    rho[1:, 0] = np.log(1 / radii)
+    return centers, radii, rho
+
+
+def test_discovery_screens_and_promotes_distinct_basins(monkeypatch, tmp_path):
+    candidates = [
+        _discovery_candidate(.3, .10),
+        _discovery_candidate(.45, .12),
+        _discovery_candidate(.45001, .12),
+        _discovery_candidate(.6, .08),
+    ]
+    families = ["ring", "center_ring", "ring", "ring"]
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.generate_structured_candidates",
+        lambda *args, **kwargs: (candidates, families),
+    )
+
+    screening_scores = {.10: -1., .12: -3., .08: -2.}
+    presolve_calls = []
+
+    def fake_presolve(start_centers, start_radii, start_rho, **options):
+        presolve_calls.append(options)
+        fun = screening_scores[round(float(start_radii[0]), 2)]
+        return OptimizeResult(
+            x=pack_params(start_centers, start_radii, start_rho),
+            fun=fun,
+            success=True,
+            status=0,
+            message="screened",
+            nit=1,
+            centers=start_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                start_centers, start_radii, start_rho, "log_fourier"
+            ),
+            normalized_sigmas=np.full(3, -fun),
+            cluster_relative_spread=0.,
+            handoff_ready=True,
+            minimum_constraint=.1,
+            backend="ipopt",
+        )
+
+    def fake_sdp(start_centers, start_radii, start_rho, **options):
+        fun = screening_scores[round(float(start_radii[0]), 2)]
+        return OptimizeResult(
+            x=pack_params(start_centers, start_radii, start_rho),
+            fun=fun,
+            success=True,
+            status=0,
+            message="polished",
+            nit=2,
+            centers=start_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                start_centers, start_radii, start_rho, "log_fourier"
+            ),
+            nonsmooth_optimality_verified=True,
+            cluster_relative_spread=0.,
+            resolution_validation={"passed": True},
+        )
+
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (
+            np.array([2., 2., 2.]),
+            np.zeros((3, len(params))),
+        ),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_cluster",
+        lambda params, *args: np.ones(3),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov_epigraph",
+        fake_presolve,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov",
+        fake_sdp,
+    )
+
+    def run():
+        return eigenvalue_optimization.discover_extremal_steklov_hybrid(
+            2,
+            L=200,
+            M=8,
+            num_candidates=4,
+            top_k=2,
+            num_density_coeffs=3,
+            screening_L=100,
+            screening_M=6,
+            parallel_workers=1,
+            resolution_schedule=[(200, 8, 301, 10)],
+            sdp_maxiter=(2,),
+            density_coefficient_schedule=(3,),
+            density_parameterization="log_fourier",
+            checkpoint_dir=tmp_path,
+            progress=False,
+        )
+
+    result = run()
+
+    assert result.success
+    assert result.discovery
+    assert result.num_candidates == 4
+    # Candidate 2 shares the basin of candidate 1, so it is deduplicated and
+    # the next-best distinct basin (candidate 3) is promoted instead.
+    assert result.promoted_candidate_indices == [1, 3]
+    assert result.promoted_families == ["center_ring", "ring"]
+    assert result.unresolvable_candidate_indices == []
+    assert result.best_start_index == 0
+    assert result.fun == pytest.approx(-3.)
+    assert [entry["fun"] for entry in result.screening_results] == [
+        -1., -3., -3., -2.
+    ]
+    assert len(presolve_calls) == 4
+    assert len(list(tmp_path.glob("screen-*.json"))) == 4
+    assert len(list(tmp_path.glob("screen-*.npz"))) == 4
+
+    resumed = run()
+
+    assert len(presolve_calls) == 4
+    assert resumed.promoted_candidate_indices == [1, 3]
+    assert resumed.fun == pytest.approx(-3.)
+
+
+def _discovery_fakes(screening_scores, failing_sdp_radii=()):
+    def fake_presolve(start_centers, start_radii, start_rho, **options):
+        fun = screening_scores[round(float(start_radii[0]), 2)]
+        return OptimizeResult(
+            x=pack_params(start_centers, start_radii, start_rho),
+            fun=fun,
+            success=True,
+            status=0,
+            message="screened",
+            nit=1,
+            centers=start_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                start_centers, start_radii, start_rho, "log_fourier"
+            ),
+            normalized_sigmas=np.full(3, -fun),
+            cluster_relative_spread=0.,
+            handoff_ready=True,
+            minimum_constraint=.1,
+            backend="ipopt",
+        )
+
+    def fake_sdp(start_centers, start_radii, start_rho, **options):
+        key = round(float(start_radii[0]), 2)
+        if key in failing_sdp_radii:
+            raise np.linalg.LinAlgError(
+                "Boundary quadrature is unresolved; increase L."
+            )
+        fun = screening_scores[key]
+        return OptimizeResult(
+            x=pack_params(start_centers, start_radii, start_rho),
+            fun=fun,
+            success=True,
+            status=0,
+            message="polished",
+            nit=2,
+            centers=start_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                start_centers, start_radii, start_rho, "log_fourier"
+            ),
+            nonsmooth_optimality_verified=True,
+            cluster_relative_spread=0.,
+            resolution_validation={"passed": True},
+        )
+
+    return fake_presolve, fake_sdp
+
+
+def _run_discovery(tmp_path, **overrides):
+    options = dict(
+        L=200,
+        M=8,
+        num_candidates=4,
+        top_k=2,
+        num_density_coeffs=3,
+        screening_L=100,
+        screening_M=6,
+        parallel_workers=1,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(2,),
+        density_coefficient_schedule=(3,),
+        density_parameterization="log_fourier",
+        checkpoint_dir=tmp_path,
+        progress=False,
+    )
+    options.update(overrides)
+    return eigenvalue_optimization.discover_extremal_steklov_hybrid(
+        2, **options
+    )
+
+
+def test_discovery_skips_basins_unresolvable_at_stage_resolution(
+    monkeypatch, tmp_path
+):
+    candidates = [
+        _discovery_candidate(.3, .10),
+        _discovery_candidate(.45, .12),
+        _discovery_candidate(.45001, .12),
+        _discovery_candidate(.6, .08),
+    ]
+    families = ["ring", "center_ring", "ring", "ring"]
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.generate_structured_candidates",
+        lambda *args, **kwargs: (candidates, families),
+    )
+    fake_presolve, fake_sdp = _discovery_fakes(
+        {.10: -1., .12: -3., .08: -2.}
+    )
+
+    def fake_cluster(params, num_holes, *args):
+        radii = params[2 * num_holes:3 * num_holes]
+        if abs(float(radii[0]) - .12) < .01:
+            raise np.linalg.LinAlgError(
+                "Boundary quadrature is unresolved; increase L."
+            )
+        return np.ones(3)
+
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (
+            np.array([2., 2., 2.]),
+            np.zeros((3, len(params))),
+        ),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_cluster",
+        fake_cluster,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov_epigraph",
+        fake_presolve,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov",
+        fake_sdp,
+    )
+
+    result = _run_discovery(tmp_path)
+
+    # The best basin (candidate 1) is unresolvable at the stage resolutions,
+    # so the next distinct basins are promoted instead of failing later.
+    assert result.success
+    assert result.unresolvable_candidate_indices == [1]
+    assert result.promoted_candidate_indices == [3, 0]
+    assert result.fun == pytest.approx(-2.)
+
+
+def test_discovery_promotes_next_basins_after_total_wave_failure(
+    monkeypatch, tmp_path
+):
+    candidates = [
+        _discovery_candidate(.3, .10),
+        _discovery_candidate(.45, .12),
+        _discovery_candidate(.45001, .12),
+        _discovery_candidate(.6, .08),
+    ]
+    families = ["ring", "center_ring", "ring", "ring"]
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.generate_structured_candidates",
+        lambda *args, **kwargs: (candidates, families),
+    )
+    fake_presolve, fake_sdp = _discovery_fakes(
+        {.10: -1., .12: -3., .08: -2.},
+        failing_sdp_radii={.12, .08},
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (
+            np.array([2., 2., 2.]),
+            np.zeros((3, len(params))),
+        ),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_cluster",
+        lambda params, *args: np.ones(3),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov_epigraph",
+        fake_presolve,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov",
+        fake_sdp,
+    )
+
+    result = _run_discovery(tmp_path)
+
+    # The entire first wave (candidates 1 and 3) fails in the SDP stage, so
+    # the remaining distinct basin (candidate 0) is promoted and succeeds.
+    assert result.success
+    assert result.promoted_candidate_indices == [1, 3, 0]
+    assert result.best_start_index == 2
+    assert result.fun == pytest.approx(-1.)
+    assert result.num_starts == 3
+    assert len(result.start_failures) == 2
+
+
+def test_epigraph_presolver_enforces_feasibility_margin():
+    centers = np.array([[0.7, 0.]])
+    radii = np.array([0.25])
+    rho = np.array([[0.], [np.log(4)]])
+
+    with pytest.raises(ValueError, match="feasible initial geometry"):
+        optimize_extremal_steklov_epigraph(
+            centers,
+            radii,
+            rho,
+            cluster_size=1,
+            L=200,
+            M=8,
+            density_parameterization="log_fourier",
+            maxiter=1,
+            feasibility_margin=0.1,
+        )
+
+
+def test_hybrid_falls_back_when_presolve_handoff_fails_validation(monkeypatch):
+    domain = initial_example_domain(3)
+    centers, radii, rho = domain.optimization_parameters()
+
+    def fake_presolve(start_centers, start_radii, start_rho, **options):
+        moved_centers = start_centers + .05
+        return OptimizeResult(
+            x=pack_params(moved_centers, start_radii, start_rho),
+            fun=-9.,
+            success=True,
+            status=0,
+            message="drifted",
+            nit=1,
+            centers=moved_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                moved_centers, start_radii, start_rho, "log_fourier"
+            ),
+            normalized_sigmas=np.array([9., 9., 9.]),
+            cluster_relative_spread=0.,
+            handoff_ready=True,
+            minimum_constraint=.1,
+            backend="ipopt",
+        )
+
+    sdp_centers = []
+
+    def fake_sdp(start_centers, start_radii, start_rho, **options):
+        sdp_centers.append(start_centers.copy())
+        return OptimizeResult(
+            x=pack_params(start_centers, start_radii, start_rho),
+            fun=-2.,
+            success=True,
+            status=0,
+            message="polished",
+            nit=1,
+            centers=start_centers,
+            radii=start_radii,
+            rho_coeffs=start_rho,
+            omega=Omega(
+                start_centers, start_radii, start_rho, "log_fourier"
+            ),
+            nonsmooth_optimality_verified=True,
+            cluster_relative_spread=0.,
+            resolution_validation={"passed": True},
+        )
+
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_branches_and_jacobian",
+        lambda params, *args: (
+            np.array([1., 1.1, 1.2]),
+            np.zeros((3, len(params))),
+        ),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.normalized_eigenvalue_cluster",
+        lambda params, *args: (_ for _ in ()).throw(
+            np.linalg.LinAlgError("Boundary quadrature is unresolved; increase L.")
+        ),
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov_epigraph",
+        fake_presolve,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.eigenvalue_optimization.optimize_extremal_steklov",
+        fake_sdp,
+    )
+
+    result = optimize_extremal_steklov_hybrid(
+        centers,
+        radii,
+        rho,
+        num_starts=1,
+        parallel_workers=1,
+        resolution_schedule=[(200, 8, 301, 10)],
+        sdp_maxiter=(1,),
+        density_parameterization="log_fourier",
+        progress=False,
+    )
+
+    # The drifted presolve geometry fails the validation-resolution solve,
+    # so the SDP stage starts from the stage entry geometry instead.
+    assert result.success
+    np.testing.assert_allclose(sdp_centers[0], centers)
+    assert result.presolve.handoff_validation_fallback
+    assert "unresolvable at the validation resolution" in result.presolve.message

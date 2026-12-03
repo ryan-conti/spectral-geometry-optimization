@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "signature": "80cb4390f198eed6415305a4dd19f61c8e1a44607ed2fae7104e6897e30ef04e",
+  "start_index": 2,
+  "error_type": "SpectralSubproblemError",
+  "message": "The spectral subproblem failed: CLARABEL: primal/dual gap 1.727e-06 exceeds 1.000e-07; CLARABEL: primal/dual gap 2.046e-06 exceeds 1.000e-07; SCS: primal/dual gap 9.515e-01 exceeds 1.000e-07",
+  "stage": "resolution-2"
+}

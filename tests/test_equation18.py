@@ -70,7 +70,9 @@ def test_automatic_example_reconstruction_wiring(monkeypatch):
         "presolver_maxiter": 5000,
         "presolver_tolerance": 1e-5,
         "handoff_cluster_tolerance": 1e-3,
+        "presolver_batch_size": 100,
         "sdp_maxiter": (300, 1000, 5000),
+        "density_coefficient_schedule": (9, 13, 17),
         "density_samples": 128,
         "checkpoint_dir": None,
         "resume": True,
@@ -123,7 +125,9 @@ def test_typed_optimization_and_reconstruction_apis(monkeypatch):
             M=10,
             num_starts=1,
             presolver_maxiter=7,
+            presolver_batch_size=5,
             sdp_maxiter=(9,),
+            density_coefficient_schedule=(9,),
             progress=False,
         ),
     )
@@ -140,7 +144,9 @@ def test_typed_optimization_and_reconstruction_apis(monkeypatch):
 
     assert result.success
     assert optimization_calls["options"]["presolver_maxiter"] == 7
+    assert optimization_calls["options"]["presolver_batch_size"] == 5
     assert optimization_calls["options"]["sdp_maxiter"] == (9,)
+    assert optimization_calls["options"]["density_coefficient_schedule"] == (9,)
     assert reconstruction_calls["omega"] is domain
     assert reconstruction_calls["options"]["boundary_points"] == 240
     assert reconstruction is not None
@@ -173,7 +179,9 @@ def test_automatic_reconstruction_accepts_warm_start_and_controls(monkeypatch):
         presolver_maxiter=700,
         presolver_tolerance=2e-6,
         handoff_cluster_tolerance=5e-4,
+        presolver_batch_size=50,
         sdp_maxiter=(1000,),
+        density_coefficient_schedule=(9,),
         density_samples=256,
         center_perturbation=.03,
         radius_perturbation=.04,
@@ -198,7 +206,9 @@ def test_automatic_reconstruction_accepts_warm_start_and_controls(monkeypatch):
     assert calls["options"]["presolver_maxiter"] == 700
     assert calls["options"]["presolver_tolerance"] == 2e-6
     assert calls["options"]["handoff_cluster_tolerance"] == 5e-4
+    assert calls["options"]["presolver_batch_size"] == 50
     assert calls["options"]["sdp_maxiter"] == (1000,)
+    assert calls["options"]["density_coefficient_schedule"] == (9,)
     assert calls["options"]["density_samples"] == 256
     assert calls["options"]["center_perturbation"] == .03
     assert calls["options"]["radius_perturbation"] == .04
@@ -259,6 +269,55 @@ def test_automatic_reconstruction_rejects_unknown_optimizer():
     with pytest.raises(ValueError, match="optimizer must be"):
         reconstruct_free_boundary_surface(
             b=3, optimizer="unknown", num_starts=1
+        )
+
+
+def test_automatic_reconstruction_can_select_discovery_backend(monkeypatch):
+    calls = {}
+
+    def fake_discover(num_holes, **options):
+        calls["num_holes"] = num_holes
+        calls["options"] = options
+        return SimpleNamespace(
+            omega=Omega(
+                np.array([[-.3, 0.], [.3, 0.]]),
+                np.array([.1, .1]),
+                np.array([[0.], [2.3], [2.3]]),
+                "log_fourier",
+            ),
+            success=True,
+        )
+
+    monkeypatch.setattr(
+        "spectral_geometry.reconstruction_optimization.eigenvalue_optimization.discover_extremal_steklov_hybrid",
+        fake_discover,
+    )
+    monkeypatch.setattr(
+        "spectral_geometry.reconstruction_optimization.reconstruct_free_boundary_surface_from_domain",
+        lambda omega, **options: SimpleNamespace(),
+    )
+
+    result = reconstruct_free_boundary_surface(
+        b=3, L=200, M=8, optimizer="discovery", num_candidates=6, top_k=2
+    )
+
+    assert calls["num_holes"] == 2
+    assert calls["options"]["num_candidates"] == 6
+    assert calls["options"]["top_k"] == 2
+    assert calls["options"]["num_density_coeffs"] == 9
+    assert calls["options"]["presolver_maxiter"] == 5000
+    assert calls["options"]["sdp_maxiter"] == (300, 1000, 5000)
+    assert calls["options"]["density_coefficient_schedule"] == (9,)
+    assert calls["options"]["density_parameterization"] == "log_fourier"
+    assert result.extremal_optimization.success
+
+
+def test_discovery_optimizer_rejects_initial_omega():
+    with pytest.raises(ValueError, match="does not accept initial_omega"):
+        reconstruct_free_boundary_surface(
+            b=3,
+            optimizer="discovery",
+            initial_omega=near_extremal_b3_domain(),
         )
 
 

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "88c242a6900c23b85fad14882b32f64465d4c432eb4c4845f745a3ad3ba80416",
+  "start_index": 2,
+  "stage": "presolve",
+  "success": false,
+  "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
+  "fun": -6.058839295446899,
+  "nit": 5000
+}

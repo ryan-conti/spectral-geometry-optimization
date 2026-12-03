@@ -15,7 +15,9 @@ from .multiplicity_aware_optimization import (
     domain_constraint_jacobian,
     domain_constraint_values,
     generate_multistart_candidates,
+    generate_structured_candidates,
     normalized_eigenvalue_branches_and_jacobian,
+    normalized_eigenvalue_cluster,
     optimize_extremal_steklov,
     optimizer_bounds,
 )
@@ -45,6 +47,9 @@ class HybridStartOptions:
     density_parameterization: str
     checkpoint_dir: str | Path | None
     resume: bool
+    presolver_batch_size: int = 100
+    density_coefficient_schedule: tuple[int, ...] = (1,)
+    presolver_feasibility_margin: float = 1e-6
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,13 @@ class HybridStartRecord:
     result: opt.OptimizeResult | None
     stage_results: list
     failure: StartFailure | None = None
+
+
+class _HybridStageError(RuntimeError):
+    def __init__(self, stage, error):
+        super().__init__(str(error))
+        self.stage = stage
+        self.error = error
 
 
 def default_resolution_schedule(L, M):
@@ -110,6 +122,36 @@ def _validate_resolution_schedule(schedule):
     return tuple(result)
 
 
+def _validate_density_coefficient_schedule(schedule, initial_count):
+    if schedule is None:
+        return (initial_count,)
+    if (
+        not isinstance(schedule, (tuple, list))
+        or not schedule
+        or any(
+            not isinstance(value, (int, np.integer))
+            or value < initial_count
+            or value % 2 != 1
+            for value in schedule
+        )
+        or any(first > second for first, second in zip(schedule, schedule[1:]))
+    ):
+        raise ValueError(
+            "density_coefficient_schedule must contain nondecreasing odd "
+            "counts no smaller than the initial coefficient count."
+        )
+    return tuple(int(value) for value in schedule)
+
+
+def _pad_density_coefficients(coefficients, count):
+    if coefficients.shape[1] >= count:
+        return coefficients
+    return np.pad(
+        coefficients,
+        ((0, 0), (0, count - coefficients.shape[1])),
+    )
+
+
 class _InvalidEpigraphDomain(ValueError):
     pass
 
@@ -117,7 +159,7 @@ class _InvalidEpigraphDomain(ValueError):
 class _EpigraphModel:
     def __init__(
         self, num_holes, num_rho_coeffs, cluster_size, L, M,
-        density_samples, density_parameterization,
+        density_samples, density_parameterization, feasibility_margin=1e-6,
     ):
         self.num_holes = num_holes
         self.num_rho_coeffs = num_rho_coeffs
@@ -126,6 +168,7 @@ class _EpigraphModel:
         self.M = M
         self.density_samples = density_samples
         self.density_parameterization = density_parameterization
+        self.feasibility_margin = feasibility_margin
         self._cached_params = None
         self._cached_values = None
         self._cached_jacobian = None
@@ -166,6 +209,7 @@ class _EpigraphModel:
             self.num_holes,
             self.num_rho_coeffs,
             density_samples=self.density_samples,
+            feasibility_margin=self.feasibility_margin,
             density_parameterization=self.density_parameterization,
         )
         if not np.all(np.isfinite(geometry)) or np.any(geometry < 0):
@@ -182,6 +226,7 @@ class _EpigraphModel:
             self.num_holes,
             self.num_rho_coeffs,
             density_samples=self.density_samples,
+            feasibility_margin=self.feasibility_margin,
             density_parameterization=self.density_parameterization,
         )
         invalid_geometry = (
@@ -288,8 +333,14 @@ def optimize_extremal_steklov_epigraph(
     L=600, M=18, density_samples=128,
     density_parameterization="log_fourier", maxiter=100,
     tolerance=1e-5, handoff_cluster_tolerance=1e-3,
+    batch_size=100, feasibility_margin=1e-6,
 ):
-    """Run a CyIpopt epigraph presolve before multiplicity polishing."""
+    """Run a CyIpopt epigraph presolve before multiplicity polishing.
+
+    ``feasibility_margin`` keeps holes away from the outer boundary and from
+    each other during the presolve. Larger margins prevent the coarse model
+    from drifting into pinched geometries whose eigenvalues it cannot resolve.
+    """
     if (
         not isinstance(maxiter, (int, np.integer))
         or maxiter < 1
@@ -297,8 +348,12 @@ def optimize_extremal_steklov_epigraph(
         or tolerance <= 0
         or not np.isfinite(handoff_cluster_tolerance)
         or handoff_cluster_tolerance <= 0
+        or not isinstance(batch_size, (int, np.integer))
+        or batch_size < 1
     ):
         raise ValueError("Presolver iteration limits and tolerances must be positive.")
+    if not np.isfinite(feasibility_margin) or feasibility_margin < 0:
+        raise ValueError("feasibility_margin must be finite and nonnegative.")
 
     centers = np.asarray(initial_centers, float)
     radii = np.asarray(initial_radii, float)
@@ -318,6 +373,7 @@ def optimize_extremal_steklov_epigraph(
         num_holes,
         num_rho_coeffs,
         density_samples=density_samples,
+        feasibility_margin=feasibility_margin,
         density_parameterization=density_parameterization,
     )
     if (
@@ -337,6 +393,7 @@ def optimize_extremal_steklov_epigraph(
         M,
         density_samples,
         density_parameterization,
+        feasibility_margin=feasibility_margin,
     )
     initial_values, _ = model.branches(params)
     level = float(
@@ -347,8 +404,47 @@ def optimize_extremal_steklov_epigraph(
     lower = np.concatenate((parameter_bounds[:, 0], [-np.inf]))
     upper = np.concatenate((parameter_bounds[:, 1], [np.inf]))
 
-    result = _ipopt_epigraph_solve(
-        model, variables, lower, upper, maxiter, tolerance
+    raw_results = []
+    remaining_iterations = maxiter
+    result = None
+    while remaining_iterations > 0:
+        current_batch = min(batch_size, remaining_iterations)
+        result = _ipopt_epigraph_solve(
+            model, variables, lower, upper, current_batch, tolerance
+        )
+        raw_results.append(result)
+        candidate = np.asarray(result.x, float)
+        if candidate.shape != variables.shape or not np.all(np.isfinite(candidate)):
+            break
+        candidate_params = candidate[:-1]
+        candidate_geometry = domain_constraint_values(
+            candidate_params,
+            num_holes,
+            num_rho_coeffs,
+            density_samples=density_samples,
+            feasibility_margin=feasibility_margin,
+            density_parameterization=density_parameterization,
+        )
+        if (
+            np.any(candidate_params < parameter_bounds[:, 0])
+            or np.any(candidate_params > parameter_bounds[:, 1])
+            or np.any(candidate_geometry < 0)
+        ):
+            break
+        variables = candidate
+        candidate_values, _ = model.branches(candidate_params)
+        candidate_spread = float(
+            np.ptp(candidate_values) / np.mean(candidate_values)
+        )
+        remaining_iterations -= current_batch
+        if (
+            result.success
+            or candidate_spread <= handoff_cluster_tolerance
+            or int(getattr(result, "nit", 0)) < current_batch
+        ):
+            break
+    total_iterations = sum(
+        int(getattr(item, "nit", 0)) for item in raw_results
     )
 
     solver_variables = np.asarray(result.x, float)
@@ -359,6 +455,7 @@ def optimize_extremal_steklov_epigraph(
             num_holes,
             num_rho_coeffs,
             density_samples=density_samples,
+            feasibility_margin=feasibility_margin,
             density_parameterization=density_parameterization,
         )
         if solver_variables.shape == variables.shape
@@ -396,7 +493,7 @@ def optimize_extremal_steklov_epigraph(
         success=bool(result.success) and feasible and not used_feasible_fallback,
         status=result.status,
         message=message,
-        nit=int(getattr(result, "nit", 0)),
+        nit=total_iterations,
         centers=centers,
         radii=radii,
         rho_coeffs=rho_coeffs,
@@ -408,6 +505,14 @@ def optimize_extremal_steklov_epigraph(
         backend="ipopt",
         used_feasible_fallback=used_feasible_fallback,
         raw_result=result,
+        raw_results=raw_results,
+        handoff_reason=(
+            "cluster"
+            if spread <= handoff_cluster_tolerance
+            else "solver"
+            if bool(result.success)
+            else "iteration_limit"
+        ),
     )
 
 
@@ -507,7 +612,10 @@ def _checkpoint_signature(worker):
         "presolver_maxiter": options.presolver_maxiter,
         "presolver_tolerance": options.presolver_tolerance,
         "handoff_cluster_tolerance": options.handoff_cluster_tolerance,
+        "presolver_batch_size": options.presolver_batch_size,
+        "presolver_feasibility_margin": options.presolver_feasibility_margin,
         "sdp_maxiter": options.sdp_maxiter,
+        "density_coefficient_schedule": options.density_coefficient_schedule,
         "density_samples": options.density_samples,
         "density_parameterization": options.density_parameterization,
     }
@@ -520,11 +628,30 @@ def _checkpoint_signature(worker):
 
 
 def _failure_record(start_index, stage_results, error):
+    stage = None
+    if isinstance(error, _HybridStageError):
+        stage = error.stage
+        error = error.error
     return HybridStartRecord(
         start_index=start_index,
         result=None,
         stage_results=stage_results,
-        failure=StartFailure.from_error(start_index, error),
+        failure=StartFailure.from_error(start_index, error, stage=stage),
+    )
+
+
+def _checkpoint_failure(checkpoint_dir, start_index, signature, failure):
+    if checkpoint_dir is None:
+        return
+    directory = Path(checkpoint_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "schema_version": 1,
+        "signature": signature,
+        **failure.as_dict(),
+    }
+    (directory / f"start-{start_index:03d}-failure.json").write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
     )
 
 
@@ -575,21 +702,33 @@ def _run_sdp_continuation(
     final = None
     for level_index in range(level_start, len(options.schedule)):
         level = options.schedule[level_index]
-        final = optimize_extremal_steklov(
-            centers,
-            radii,
-            rho_coeffs,
-            cluster_size=options.cluster_size,
-            L=level.L,
-            M=level.M,
-            validation_L=level.validation_L,
-            validation_M=level.validation_M,
-            density_samples=options.density_samples,
-            density_parameterization=options.density_parameterization,
-            maxiter=options.sdp_maxiter[
-                min(level_index, len(options.sdp_maxiter) - 1)
-            ],
+        coefficient_count = options.density_coefficient_schedule[
+            min(level_index, len(options.density_coefficient_schedule) - 1)
+        ]
+        rho_coeffs = _pad_density_coefficients(
+            rho_coeffs, coefficient_count
         )
+        try:
+            final = optimize_extremal_steklov(
+                centers,
+                radii,
+                rho_coeffs,
+                cluster_size=options.cluster_size,
+                L=level.L,
+                M=level.M,
+                validation_L=level.validation_L,
+                validation_M=level.validation_M,
+                density_samples=options.density_samples,
+                density_parameterization=options.density_parameterization,
+                maxiter=options.sdp_maxiter[
+                    min(level_index, len(options.sdp_maxiter) - 1)
+                ],
+            )
+        except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
+            raise _HybridStageError(
+                f"resolution-{level_index}", error
+            ) from error
+        final.density_coefficient_count = rho_coeffs.shape[1]
         stage_results.append(final)
         _checkpoint_result(
             options.checkpoint_dir,
@@ -677,21 +816,61 @@ def _run_hybrid_start(worker):
                 "already near multiplicity.",
             )
         else:
-            presolve = optimize_extremal_steklov_epigraph(
-                centers,
-                radii,
-                rho_coeffs,
-                cluster_size=options.cluster_size,
-                L=first_level.L,
-                M=first_level.M,
-                density_samples=options.density_samples,
-                density_parameterization=options.density_parameterization,
-                maxiter=options.presolver_maxiter,
-                tolerance=options.presolver_tolerance,
-                handoff_cluster_tolerance=(
-                    options.handoff_cluster_tolerance
-                ),
+            try:
+                presolve = optimize_extremal_steklov_epigraph(
+                    centers,
+                    radii,
+                    rho_coeffs,
+                    cluster_size=options.cluster_size,
+                    L=first_level.L,
+                    M=first_level.M,
+                    density_samples=options.density_samples,
+                    density_parameterization=options.density_parameterization,
+                    maxiter=options.presolver_maxiter,
+                    tolerance=options.presolver_tolerance,
+                    handoff_cluster_tolerance=(
+                        options.handoff_cluster_tolerance
+                    ),
+                    batch_size=options.presolver_batch_size,
+                    feasibility_margin=options.presolver_feasibility_margin,
+                )
+            except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
+                raise _HybridStageError("presolve", error) from error
+            # The coarse presolve can drift into geometries the finer
+            # validation resolution cannot resolve; fall back to the stage
+            # entry geometry rather than failing at the first SDP stage.
+            handoff_params = pack_params(
+                presolve.centers, presolve.radii, presolve.rho_coeffs
             )
+            try:
+                normalized_eigenvalue_cluster(
+                    handoff_params,
+                    num_holes,
+                    presolve.rho_coeffs.shape[1],
+                    options.cluster_size,
+                    first_level.validation_L,
+                    first_level.validation_M,
+                    options.density_parameterization,
+                )
+            except (
+                ValueError,
+                RuntimeError,
+                np.linalg.LinAlgError,
+                BoundaryDensityError,
+            ):
+                presolve = _make_handoff_result(
+                    centers,
+                    radii,
+                    rho_coeffs,
+                    initial_values,
+                    minimum_constraint,
+                    options.density_parameterization,
+                    "ipopt",
+                    "The presolve handoff geometry is unresolvable at the "
+                    "validation resolution; using the stage entry geometry "
+                    "for the SDP handoff.",
+                )
+                presolve.handoff_validation_fallback = True
         stage_results.append(presolve)
         _checkpoint_result(
             options.checkpoint_dir,
@@ -716,7 +895,14 @@ def _run_hybrid_start(worker):
             signature,
         )
     except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
-        return _failure_record(start_index, stage_results, error)
+        record = _failure_record(start_index, stage_results, error)
+        _checkpoint_failure(
+            options.checkpoint_dir,
+            start_index,
+            signature,
+            record.failure,
+        )
+        return record
 
     final.hybrid = True
     final.start_index = start_index
@@ -725,7 +911,17 @@ def _run_hybrid_start(worker):
     final.resolution_schedule = [
         level.as_tuple() for level in options.schedule
     ]
+    final.density_coefficient_schedule = (
+        options.density_coefficient_schedule
+    )
     final.resumed_from = resumed_from
+    if options.checkpoint_dir is not None:
+        failure_path = (
+            Path(options.checkpoint_dir)
+            / f"start-{start_index:03d}-failure.json"
+        )
+        if failure_path.exists():
+            failure_path.unlink()
     return HybridStartRecord(
         start_index=start_index,
         result=final,
@@ -756,6 +952,16 @@ def _report_start_progress(record, total_starts):
     print(
         f"Hybrid start {record.start_index + 1}/{total_starts} {state}."
     )
+    if record.failure is not None:
+        stage = (
+            f" during {record.failure.stage}"
+            if record.failure.stage is not None
+            else ""
+        )
+        print(
+            f"  {record.failure.error_type}{stage}: "
+            f"{record.failure.message}"
+        )
 
 
 def optimize_extremal_steklov_hybrid(
@@ -765,7 +971,8 @@ def optimize_extremal_steklov_hybrid(
     density_perturbation=.15,
     parallel_workers=None, resolution_schedule=None,
     presolver_maxiter=100, presolver_tolerance=1e-5,
-    handoff_cluster_tolerance=1e-3, sdp_maxiter=(50, 100, 300),
+    handoff_cluster_tolerance=1e-3, presolver_batch_size=100,
+    sdp_maxiter=(50, 100, 300), density_coefficient_schedule=None,
     density_samples=128, density_parameterization="log_fourier",
     checkpoint_dir=None, resume=True, progress=True,
 ):
@@ -783,6 +990,11 @@ def optimize_extremal_steklov_hybrid(
     ):
         raise ValueError("resume and progress must be booleans.")
     if (
+        not isinstance(presolver_batch_size, (int, np.integer))
+        or presolver_batch_size < 1
+    ):
+        raise ValueError("presolver_batch_size must be a positive integer.")
+    if (
         not isinstance(sdp_maxiter, (tuple, list))
         or not sdp_maxiter
         or any(
@@ -795,6 +1007,10 @@ def optimize_extremal_steklov_hybrid(
         default_resolution_schedule(L, M)
         if resolution_schedule is None
         else resolution_schedule
+    )
+    density_coefficient_schedule = _validate_density_coefficient_schedule(
+        density_coefficient_schedule,
+        np.asarray(initial_rho_coeffs).shape[1],
     )
     candidates = generate_multistart_candidates(
         initial_centers,
@@ -819,7 +1035,9 @@ def optimize_extremal_steklov_hybrid(
         presolver_maxiter=presolver_maxiter,
         presolver_tolerance=presolver_tolerance,
         handoff_cluster_tolerance=handoff_cluster_tolerance,
+        presolver_batch_size=int(presolver_batch_size),
         sdp_maxiter=tuple(int(value) for value in sdp_maxiter),
+        density_coefficient_schedule=density_coefficient_schedule,
         density_samples=density_samples,
         density_parameterization=density_parameterization,
         checkpoint_dir=checkpoint_dir,
@@ -833,13 +1051,24 @@ def optimize_extremal_steklov_hybrid(
         )
         for start_index, candidate in enumerate(candidates)
     ]
+    records = _execute_hybrid_starts(
+        worker_inputs, parallel_workers, progress, num_starts
+    )
+    return _aggregate_hybrid_records(
+        records, num_starts, parallel_workers, density_coefficient_schedule
+    )
+
+
+def _execute_hybrid_starts(
+    worker_inputs, parallel_workers, progress, total_starts,
+):
     records = []
     if parallel_workers == 1:
         for worker in worker_inputs:
             record = _run_hybrid_start(worker)
             records.append(record)
             if progress:
-                _report_start_progress(record, num_starts)
+                _report_start_progress(record, total_starts)
     else:
         with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
             futures = {
@@ -855,8 +1084,14 @@ def optimize_extremal_steklov_hybrid(
                         _failure_record(start_index, [], error)
                     )
                 if progress:
-                    _report_start_progress(records[-1], num_starts)
+                    _report_start_progress(records[-1], total_starts)
     records.sort(key=lambda record: record.start_index)
+    return records
+
+
+def _aggregate_hybrid_records(
+    records, num_starts, parallel_workers, density_coefficient_schedule,
+):
     failures = [
         record.failure for record in records
         if record.failure is not None
@@ -897,9 +1132,578 @@ def optimize_extremal_steklov_hybrid(
     ]
     aggregate.parallel_workers = parallel_workers
     aggregate.hybrid = True
+    aggregate.density_coefficient_schedule = density_coefficient_schedule
     if not successful:
         aggregate.message = (
             f"No hybrid start converged ({len(successful)}/{num_starts}). "
             f"Best run {best_index}: {best.message}"
         )
+    return aggregate
+
+
+@dataclass(frozen=True)
+class ScreeningOptions:
+    cluster_size: int
+    L: int
+    M: int
+    maxiter: int
+    tolerance: float
+    handoff_cluster_tolerance: float
+    batch_size: int
+    density_samples: int
+    density_parameterization: str
+    feasibility_margin: float = 1e-6
+
+
+@dataclass(frozen=True)
+class ScreeningWorkerInput:
+    candidate_index: int
+    candidate: tuple[np.ndarray, np.ndarray, np.ndarray]
+    family: str
+    options: ScreeningOptions
+
+
+@dataclass
+class ScreeningRecord:
+    candidate_index: int
+    family: str
+    result: opt.OptimizeResult | None
+    failure: StartFailure | None = None
+
+
+def _screening_signature(worker):
+    digest = hashlib.sha256()
+    for array in worker.candidate:
+        values = np.ascontiguousarray(array, dtype=float)
+        digest.update(str(values.shape).encode("ascii"))
+        digest.update(values.tobytes())
+    options = worker.options
+    payload = {
+        "stage": "screening",
+        "cluster_size": options.cluster_size,
+        "L": options.L,
+        "M": options.M,
+        "maxiter": options.maxiter,
+        "tolerance": options.tolerance,
+        "handoff_cluster_tolerance": options.handoff_cluster_tolerance,
+        "batch_size": options.batch_size,
+        "density_samples": options.density_samples,
+        "density_parameterization": options.density_parameterization,
+        "feasibility_margin": options.feasibility_margin,
+    }
+    digest.update(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    )
+    return digest.hexdigest()
+
+
+def _run_screening_candidate(worker):
+    centers, radii, rho_coeffs = worker.candidate
+    options = worker.options
+    try:
+        result = optimize_extremal_steklov_epigraph(
+            centers,
+            radii,
+            rho_coeffs,
+            cluster_size=options.cluster_size,
+            L=options.L,
+            M=options.M,
+            density_samples=options.density_samples,
+            density_parameterization=options.density_parameterization,
+            maxiter=options.maxiter,
+            tolerance=options.tolerance,
+            handoff_cluster_tolerance=options.handoff_cluster_tolerance,
+            batch_size=options.batch_size,
+            feasibility_margin=options.feasibility_margin,
+        )
+    except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
+        return ScreeningRecord(
+            candidate_index=worker.candidate_index,
+            family=worker.family,
+            result=None,
+            failure=StartFailure.from_error(
+                worker.candidate_index, error, stage="screening"
+            ),
+        )
+    return ScreeningRecord(
+        candidate_index=worker.candidate_index,
+        family=worker.family,
+        result=result,
+    )
+
+
+def _checkpoint_screening_record(checkpoint_dir, record, signature):
+    if checkpoint_dir is None:
+        return
+    directory = Path(checkpoint_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = directory / f"screen-{record.candidate_index:03d}"
+    metadata = {
+        "schema_version": 1,
+        "signature": signature,
+        "candidate_index": record.candidate_index,
+        "family": record.family,
+    }
+    if record.failure is not None:
+        metadata["failure"] = record.failure.as_dict()
+    else:
+        result = record.result
+        metadata.update(
+            success=bool(result.success),
+            message=str(result.message),
+            fun=float(result.fun),
+        )
+        np.savez_compressed(
+            stem.with_suffix(".npz"),
+            centers=np.asarray(result.centers, float),
+            radii=np.asarray(result.radii, float),
+            rho_coeffs=np.asarray(result.rho_coeffs, float),
+        )
+    stem.with_suffix(".json").write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
+    )
+
+
+def _load_screening_record(checkpoint_dir, worker, signature):
+    if checkpoint_dir is None:
+        return None
+    stem = Path(checkpoint_dir) / f"screen-{worker.candidate_index:03d}"
+    metadata_path = stem.with_suffix(".json")
+    if not metadata_path.exists():
+        return None
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if metadata.get("signature") != signature:
+        return None
+    if "failure" in metadata:
+        failure = metadata["failure"]
+        return ScreeningRecord(
+            candidate_index=worker.candidate_index,
+            family=worker.family,
+            result=None,
+            failure=StartFailure(
+                start_index=failure.get("start_index", worker.candidate_index),
+                error_type=failure.get("error_type", "RuntimeError"),
+                message=failure.get("message", ""),
+                stage=failure.get("stage", "screening"),
+            ),
+        )
+    npz_path = stem.with_suffix(".npz")
+    if not npz_path.exists():
+        return None
+    with np.load(npz_path) as checkpoint:
+        centers = checkpoint["centers"]
+        radii = checkpoint["radii"]
+        rho_coeffs = checkpoint["rho_coeffs"]
+    result = opt.OptimizeResult(
+        x=pack_params(centers, radii, rho_coeffs),
+        fun=float(metadata["fun"]),
+        success=bool(metadata["success"]),
+        message=str(metadata.get("message", "Resumed screening checkpoint.")),
+        centers=centers,
+        radii=radii,
+        rho_coeffs=rho_coeffs,
+        backend="checkpoint",
+    )
+    return ScreeningRecord(
+        candidate_index=worker.candidate_index,
+        family=worker.family,
+        result=result,
+    )
+
+
+def _report_screening_summary(records):
+    successes = [
+        record for record in records if record.result is not None
+    ]
+    summary = (
+        f"Screened {len(records)} candidates: {len(successes)} succeeded, "
+        f"{len(records) - len(successes)} failed."
+    )
+    if successes:
+        best = min(float(record.result.fun) for record in successes)
+        summary += f" Best normalized eigenvalue {-best:.6f}."
+    print(summary)
+
+
+def _screen_candidates(
+    candidates, families, options, parallel_workers, progress,
+    checkpoint_dir, resume,
+):
+    workers = [
+        ScreeningWorkerInput(index, candidate, family, options)
+        for index, (candidate, family) in enumerate(zip(candidates, families))
+    ]
+    signatures = {
+        worker.candidate_index: _screening_signature(worker)
+        for worker in workers
+    }
+    records = {}
+    pending = []
+    for worker in workers:
+        cached = (
+            _load_screening_record(
+                checkpoint_dir, worker, signatures[worker.candidate_index]
+            )
+            if resume
+            else None
+        )
+        if cached is not None:
+            records[worker.candidate_index] = cached
+        else:
+            pending.append(worker)
+
+    def finish(record):
+        records[record.candidate_index] = record
+        _checkpoint_screening_record(
+            checkpoint_dir, record, signatures[record.candidate_index]
+        )
+
+    if parallel_workers == 1:
+        for worker in pending:
+            finish(_run_screening_candidate(worker))
+    else:
+        with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
+            futures = {
+                executor.submit(_run_screening_candidate, worker): worker
+                for worker in pending
+            }
+            for future in as_completed(futures):
+                worker = futures[future]
+                try:
+                    record = future.result()
+                except (RuntimeError, ValueError) as error:
+                    record = ScreeningRecord(
+                        candidate_index=worker.candidate_index,
+                        family=worker.family,
+                        result=None,
+                        failure=StartFailure.from_error(
+                            worker.candidate_index, error, stage="screening"
+                        ),
+                    )
+                finish(record)
+    ordered = [records[index] for index in sorted(records)]
+    if progress:
+        _report_screening_summary(ordered)
+    return ordered
+
+
+def _configuration_fingerprint(centers, radii):
+    """Rank configurations invariantly to rotations and reflections about the origin."""
+    centers = np.asarray(centers, float).reshape(-1, 2)
+    radii = np.asarray(radii, float)
+    origin_distances = np.linalg.norm(centers, axis=1)
+    pairwise = np.linalg.norm(
+        centers[:, None, :] - centers[None, :, :], axis=-1
+    )
+    upper = pairwise[np.triu_indices(len(centers), k=1)]
+    return np.concatenate(
+        (np.sort(radii), np.sort(origin_distances), np.sort(upper))
+    )
+
+
+def _select_promotion_candidates(screening_records, basin_tolerance):
+    """Order screened candidates by objective, keeping one per distinct basin."""
+    ranked = sorted(
+        (
+            record for record in screening_records
+            if record.result is not None
+        ),
+        key=lambda record: float(record.result.fun),
+    )
+    selected = []
+    for record in ranked:
+        fingerprint = _configuration_fingerprint(
+            record.result.centers, record.result.radii
+        )
+        duplicate = False
+        for kept, kept_fingerprint in selected:
+            same_value = (
+                abs(float(record.result.fun) - float(kept.result.fun))
+                <= basin_tolerance * max(1., abs(float(kept.result.fun)))
+            )
+            same_geometry = bool(
+                np.max(np.abs(fingerprint - kept_fingerprint))
+                <= basin_tolerance
+            )
+            if same_value and same_geometry:
+                duplicate = True
+                break
+        if not duplicate:
+            selected.append((record, fingerprint))
+    return [record for record, _ in selected]
+
+
+def _candidate_resolvable_at_level(
+    record, cluster_size, level, density_parameterization,
+):
+    """Check the screened geometry solves at the stage and validation resolutions.
+
+    Coarse screening can accept geometries (for example holes close to the
+    outer boundary) whose quadrature is unresolved at the stage resolutions,
+    which would fail immediately after promotion.
+    """
+    result = record.result
+    params = pack_params(result.centers, result.radii, result.rho_coeffs)
+    for L, M in (
+        (level.L, level.M),
+        (level.validation_L, level.validation_M),
+    ):
+        try:
+            normalized_eigenvalue_cluster(
+                params,
+                len(result.radii),
+                result.rho_coeffs.shape[1],
+                cluster_size,
+                L,
+                M,
+                density_parameterization,
+            )
+        except (
+            ValueError,
+            RuntimeError,
+            np.linalg.LinAlgError,
+            BoundaryDensityError,
+        ):
+            return False
+    return True
+
+
+def discover_extremal_steklov_hybrid(
+    num_holes, cluster_size=3, L=1600, M=32,
+    num_candidates=32, top_k=3, random_seed=0,
+    structural_asymmetry=.03, num_density_coeffs=9,
+    screening_L=400, screening_M=12, screening_maxiter=60,
+    screening_tolerance=1e-4, basin_tolerance=.02,
+    presolve_feasibility_margin=.05,
+    parallel_workers=None, resolution_schedule=None,
+    presolver_maxiter=100, presolver_tolerance=1e-5,
+    handoff_cluster_tolerance=1e-3, presolver_batch_size=100,
+    sdp_maxiter=(50, 100, 300), density_coefficient_schedule=None,
+    density_samples=128, density_parameterization="log_fourier",
+    checkpoint_dir=None, resume=True, progress=True,
+):
+    """Discover extremal domains without a warm start.
+
+    Structured ring and center-plus-ring candidates are screened with a
+    coarse-resolution epigraph presolve; the best representatives of
+    distinct basins are promoted to the full staged hybrid pipeline. The
+    presolve stages keep ``presolve_feasibility_margin`` of clearance between
+    holes and the outer boundary so the coarse model cannot drift into
+    pinched geometries that finer resolutions cannot resolve. The returned
+    aggregate matches :func:`optimize_extremal_steklov_hybrid` with
+    additional ``screening_results`` and promotion metadata.
+    """
+    if (
+        not isinstance(top_k, (int, np.integer))
+        or isinstance(top_k, bool)
+        or top_k < 1
+    ):
+        raise ValueError("top_k must be a positive integer.")
+    if any(
+        not isinstance(value, (int, np.integer)) or value < 1
+        for value in (screening_L, screening_M, screening_maxiter)
+    ):
+        raise ValueError("Screening resolutions and iterations must be positive integers.")
+    if not np.isfinite(basin_tolerance) or basin_tolerance <= 0:
+        raise ValueError("basin_tolerance must be positive and finite.")
+    if (
+        not np.isfinite(presolve_feasibility_margin)
+        or presolve_feasibility_margin < 0
+    ):
+        raise ValueError(
+            "presolve_feasibility_margin must be finite and nonnegative."
+        )
+    if (
+        parallel_workers is not None
+        and (
+            not isinstance(parallel_workers, (int, np.integer))
+            or parallel_workers < 1
+        )
+    ):
+        raise ValueError("parallel_workers must be a positive integer or None.")
+    if not isinstance(resume, (bool, np.bool_)) or not isinstance(
+        progress, (bool, np.bool_)
+    ):
+        raise ValueError("resume and progress must be booleans.")
+    if (
+        not isinstance(sdp_maxiter, (tuple, list))
+        or not sdp_maxiter
+        or any(
+            not isinstance(value, (int, np.integer)) or value < 1
+            for value in sdp_maxiter
+        )
+    ):
+        raise ValueError("sdp_maxiter must contain positive iteration limits.")
+    schedule = _validate_resolution_schedule(
+        default_resolution_schedule(L, M)
+        if resolution_schedule is None
+        else resolution_schedule
+    )
+    density_coefficient_schedule = _validate_density_coefficient_schedule(
+        density_coefficient_schedule, num_density_coeffs
+    )
+    candidates, families = generate_structured_candidates(
+        num_holes,
+        num_candidates=num_candidates,
+        random_seed=random_seed,
+        num_density_coeffs=num_density_coeffs,
+        density_samples=density_samples,
+        density_parameterization=density_parameterization,
+        asymmetry=structural_asymmetry,
+        feasibility_margin=presolve_feasibility_margin,
+    )
+    if parallel_workers is None:
+        parallel_workers = min(
+            len(candidates), max(1, min(4, os.cpu_count() or 1))
+        )
+
+    screening_options = ScreeningOptions(
+        cluster_size=cluster_size,
+        L=screening_L,
+        M=screening_M,
+        maxiter=screening_maxiter,
+        tolerance=screening_tolerance,
+        handoff_cluster_tolerance=handoff_cluster_tolerance,
+        batch_size=int(presolver_batch_size),
+        density_samples=density_samples,
+        density_parameterization=density_parameterization,
+        feasibility_margin=presolve_feasibility_margin,
+    )
+    screening_records = _screen_candidates(
+        candidates,
+        families,
+        screening_options,
+        parallel_workers,
+        progress,
+        checkpoint_dir,
+        resume,
+    )
+    basins = _select_promotion_candidates(screening_records, basin_tolerance)
+    if not basins:
+        details = "; ".join(
+            f"candidate {record.candidate_index}: {record.failure.message}"
+            for record in screening_records
+            if record.failure is not None
+        )
+        raise RuntimeError(
+            "Every screening candidate failed before promotion. " + details
+        )
+
+    start_options = HybridStartOptions(
+        cluster_size=cluster_size,
+        schedule=schedule,
+        presolver_maxiter=presolver_maxiter,
+        presolver_tolerance=presolver_tolerance,
+        handoff_cluster_tolerance=handoff_cluster_tolerance,
+        presolver_batch_size=int(presolver_batch_size),
+        sdp_maxiter=tuple(int(value) for value in sdp_maxiter),
+        density_coefficient_schedule=density_coefficient_schedule,
+        density_samples=density_samples,
+        density_parameterization=density_parameterization,
+        checkpoint_dir=checkpoint_dir,
+        resume=bool(resume),
+        presolver_feasibility_margin=presolve_feasibility_margin,
+    )
+    # Promote resolvable basins in waves of top_k; if an entire wave fails,
+    # fall back to the next-best distinct basins instead of aborting.
+    first_level = schedule[0]
+    remaining = iter(basins)
+    promoted = []
+    unresolvable = []
+    all_records = []
+    while True:
+        wave = []
+        for record in remaining:
+            if _candidate_resolvable_at_level(
+                record, cluster_size, first_level, density_parameterization
+            ):
+                wave.append(record)
+                if len(wave) == top_k:
+                    break
+            else:
+                unresolvable.append(record)
+        if not wave:
+            break
+        if progress:
+            summary = ", ".join(
+                f"candidate {record.candidate_index} ({record.family}, "
+                f"normalized eigenvalue {-float(record.result.fun):.4f})"
+                for record in wave
+            )
+            print(
+                f"Promoting {len(wave)} distinct basin(s): {summary}."
+            )
+        worker_inputs = [
+            HybridWorkerInput(
+                start_index=len(promoted) + offset,
+                candidate=(
+                    record.result.centers,
+                    record.result.radii,
+                    record.result.rho_coeffs,
+                ),
+                options=start_options,
+            )
+            for offset, record in enumerate(wave)
+        ]
+        records = _execute_hybrid_starts(
+            worker_inputs,
+            min(parallel_workers, len(worker_inputs)),
+            progress,
+            len(worker_inputs),
+        )
+        promoted.extend(wave)
+        all_records.extend(records)
+        if any(record.result is not None for record in records):
+            break
+        if progress:
+            print(
+                "Every promoted start in this wave failed; "
+                "promoting the next distinct basins."
+            )
+    if not promoted:
+        raise RuntimeError(
+            f"All {len(unresolvable)} distinct screened basins are "
+            f"unresolvable at the first resolution level "
+            f"(L={first_level.L}, M={first_level.M}; validation "
+            f"L={first_level.validation_L}, M={first_level.validation_M}). "
+            "Increase L and M or reduce screening aggressiveness."
+        )
+    aggregate = _aggregate_hybrid_records(
+        all_records,
+        len(promoted),
+        parallel_workers,
+        density_coefficient_schedule,
+    )
+    aggregate.discovery = True
+    aggregate.num_candidates = len(candidates)
+    aggregate.candidate_families = list(families)
+    aggregate.promoted_candidate_indices = [
+        record.candidate_index for record in promoted
+    ]
+    aggregate.promoted_families = [record.family for record in promoted]
+    aggregate.unresolvable_candidate_indices = [
+        record.candidate_index for record in unresolvable
+    ]
+    aggregate.screening_results = [
+        {
+            "candidate_index": record.candidate_index,
+            "family": record.family,
+            "fun": (
+                float(record.result.fun)
+                if record.result is not None
+                else None
+            ),
+            "failure": (
+                record.failure.as_dict()
+                if record.failure is not None
+                else None
+            ),
+        }
+        for record in screening_records
+    ]
     return aggregate

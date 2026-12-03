@@ -24,6 +24,22 @@ from .reference_gradients import (
 from .resolution import subspace_angles, validate_resolution
 
 
+class SpectralSubproblemError(RuntimeError):
+    def __init__(self, message, best_result=None, tolerance=None):
+        super().__init__(message)
+        self.best_result = best_result
+        self.tolerance = tolerance
+
+    def progress_result(self, gap_factor=10.0):
+        if (
+            self.best_result is None
+            or self.tolerance is None
+            or self.best_result.gap > gap_factor * self.tolerance
+        ):
+            return None
+        return self.best_result
+
+
 def _fourier_density_interpolation_error(rho_coeffs, density_samples):
     """Bound the between-node linear interpolation error by h**2 * ||rho''|| / 8."""
     if not isinstance(density_samples, (int, np.integer)) or density_samples < 1:
@@ -103,7 +119,8 @@ def normalized_eigenvalue_branches_and_jacobian(
 def spectral_ascent_step(
     operators, derivative_matrices, lower, upper, constraint_values=None,
     constraint_jacobian=None, parameter_scales=None, tolerance=1e-7,
-    maxiter=100000,
+    maxiter=100000, progress_optimality_tolerance=None,
+    progress_only=False,
 ):
     """Solve a scaled regularized max-min spectral model.
 
@@ -178,6 +195,7 @@ def spectral_ascent_step(
         feasibility_scales[feasibility_scales == 0] = 1.
     accuracy = min(1e-11, tolerance * .01)
     failures = []
+    best_result = None
     retry_scaling = False
     attempts = (
         (cp.CLARABEL, np.full(len(free), bound_scale)),
@@ -277,24 +295,60 @@ def spectral_ascent_step(
                 if gain < 0:
                     step, minimum, gain = np.zeros(n), 0., 0.
                 gap = max(0., upper_gain - gain)
+                candidate = opt.OptimizeResult(
+                    step=step, predicted_value=baseline + minimum,
+                    gain=gain, upper_gain=upper_gain, gap=gap,
+                    optimality=np.sqrt(2 * max(0., upper_gain)),
+                    nit=problem.solver_stats.num_iters,
+                    solver=solver, solver_status=problem.status,
+                    dual_matrices=duals, certificate_verified=False,
+                )
+                if best_result is None or candidate.gap < best_result.gap:
+                    best_result = candidate
                 if np.isfinite(gap) and gap <= tolerance:
-                    return opt.OptimizeResult(
-                        step=step, predicted_value=baseline + minimum,
-                        gain=gain, upper_gain=upper_gain, gap=gap,
-                        optimality=np.sqrt(2 * max(0., upper_gain)), nit=problem.solver_stats.num_iters,
-                        solver=solver, solver_status=problem.status, dual_matrices=duals,
-                    )
+                    candidate.certificate_verified = True
+                    return candidate
                 failure = f"{solver}: primal/dual gap {gap:.3e} exceeds {tolerance:.3e}"
                 if attempt == 0:
                     retry_scaling = True
         failures.append(failure)
+        close_progress_result = (
+            attempt == 1
+            and best_result is not None
+            and best_result.gap <= 10 * tolerance
+            and (
+                progress_only
+                or (
+                    progress_optimality_tolerance is not None
+                    and best_result.optimality
+                    > progress_optimality_tolerance
+                )
+            )
+        )
+        if close_progress_result:
+            warnings.warn(
+                f"Spectral subproblem {failure}; using a narrowly "
+                "uncertified progress step without an SCS retry.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            raise SpectralSubproblemError(
+                "The spectral subproblem narrowly missed certification: "
+                + "; ".join(failures),
+                best_result=best_result,
+                tolerance=tolerance,
+            )
         if solver == cp.CLARABEL:
             retry = "parameter-wise step scaling" if attempt == 0 and retry_scaling else "SCS"
             warnings.warn(
                 f"Spectral subproblem {failure}; retrying with {retry}.",
                 RuntimeWarning, stacklevel=2,
             )
-    raise RuntimeError("The spectral subproblem failed: " + "; ".join(failures))
+    raise SpectralSubproblemError(
+        "The spectral subproblem failed: " + "; ".join(failures),
+        best_result=best_result,
+        tolerance=tolerance,
+    )
 
 
 def domain_constraint_jacobian(
@@ -580,16 +634,25 @@ def optimize_extremal_steklov(
         )
         operators = [m["operator"] for m in current]
         derivatives = [m["matrices"] for m in current]
-        step = spectral_ascent_step(
-            operators, derivatives,
-            np.maximum(bounds[:, 0] - params, -step_radius),
-            np.minimum(bounds[:, 1] - params, step_radius),
-            constraints, jacobian,
-            parameter_scales=parameter_scales,
-        )
-        optimality = step.optimality
+        certified_step = True
+        try:
+            step = spectral_ascent_step(
+                operators, derivatives,
+                np.maximum(bounds[:, 0] - params, -step_radius),
+                np.minimum(bounds[:, 1] - params, step_radius),
+                constraints, jacobian,
+                parameter_scales=parameter_scales,
+                progress_optimality_tolerance=optimality_tolerance,
+            )
+        except SpectralSubproblemError as error:
+            step = error.progress_result()
+            if step is None:
+                raise
+            certified_step = False
+            record["uncertified_progress_step"] = str(error)
+        optimality = step.optimality if certified_step else np.inf
         record.update(optimality=optimality, spectral_model_gap=step.gap)
-        if optimality <= optimality_tolerance:
+        if certified_step and optimality <= optimality_tolerance:
             stationary = True
             message = "Certified first-order stationarity of the constrained spectral model."
             break
@@ -600,7 +663,12 @@ def optimize_extremal_steklov(
             np.ptp(current[1]["normalized_sigmas"])
             <= np.sqrt(cluster_tolerance) * np.mean(current[1]["normalized_sigmas"])
         )
-        if acceleration_enabled and near_multiplicity and (accelerated or radius < step_radius / 16):
+        if (
+            certified_step
+            and acceleration_enabled
+            and near_multiplicity
+            and (accelerated or radius < step_radius / 16)
+        ):
             try:
                 if curvature is None or iteration - curvature_iteration >= 5:
                     rotation = _aligned_eigenspace_rotation(current[1], current[0])
@@ -663,16 +731,31 @@ def optimize_extremal_steklov(
                 )
             if accepted:
                 continue
-        for _ in range(25):
-            if radius < step_radius:
-                step = spectral_ascent_step(
+        trial_radius = min(radius, step_radius)
+        progress_step = step
+        if trial_radius < step_radius:
+            try:
+                progress_step = spectral_ascent_step(
                     operators, derivatives,
-                    np.maximum(bounds[:, 0] - params, -radius),
-                    np.minimum(bounds[:, 1] - params, radius),
+                    np.maximum(
+                        bounds[:, 0] - params, -trial_radius
+                    ),
+                    np.minimum(
+                        bounds[:, 1] - params, trial_radius
+                    ),
                     constraints, jacobian,
                     parameter_scales=parameter_scales,
+                    progress_only=True,
                 )
-            trial = params + step.step
+            except SpectralSubproblemError as error:
+                progress_step = error.progress_result()
+                if progress_step is None:
+                    raise
+                record["uncertified_progress_step"] = str(error)
+        fraction = 1.0
+        for _ in range(25):
+            trial_step = fraction * progress_step.step
+            trial = params + trial_step
             if np.all(feasibility(trial) >= 0):
                 try:
                     candidate = models(trial)
@@ -682,14 +765,29 @@ def optimize_extremal_steklov(
                     record["rejected_density"] = str(error)
                 else:
                     actual = min(m["normalized_value"] for m in candidate) - value
-                    predicted = step.predicted_value - value
+                    predicted = min(
+                        np.linalg.eigvalsh(
+                            operator
+                            + np.einsum(
+                                "p,pij->ij", trial_step, derivative
+                            )
+                        )[0]
+                        for operator, derivative in zip(
+                            operators, derivatives
+                        )
+                    ) - value
                     if predicted > 0 and actual >= .1 * predicted:
                         previous = current[0]
                         params, current = trial, candidate
-                        radius = min(step_radius, 2 * radius)
+                        radius = min(
+                            step_radius,
+                            2 * fraction * trial_radius,
+                        )
                         accepted = True
                         break
-            radius *= .5
+            fraction *= .5
+        if not accepted:
+            radius = fraction * trial_radius
         if not accepted:
             message = "Spectral step rejected or too small; nonsmooth optimality is not verified."
             break
@@ -719,6 +817,143 @@ def optimize_extremal_steklov(
         cluster_separation=min(m["cluster_separation"] for m in current),
         resolution_validation=validation, history=history,
     )
+
+
+def _candidate_feasible(
+    centers, radii, rho_coeffs, bounds, density_samples,
+    density_parameterization, feasibility_margin=1e-6,
+):
+    params = pack_params(centers, radii, rho_coeffs)
+    constraints = domain_constraint_values(
+        params,
+        len(radii),
+        rho_coeffs.shape[1],
+        density_samples=density_samples,
+        feasibility_margin=feasibility_margin,
+        density_parameterization=density_parameterization,
+    )
+    return (
+        np.all(params >= bounds[:, 0])
+        and np.all(params <= bounds[:, 1])
+        and np.all(constraints >= 0)
+    )
+
+
+def _structured_family_geometry(family, num_holes, sample):
+    ring_sample, fill_sample, center_sample = sample
+    ring_distance = .25 + .4 * ring_sample
+    fill = .25 + .5 * fill_sample
+    ring_count = num_holes - 1 if family == "center_ring" else num_holes
+    if ring_count > 0:
+        angles = 2 * np.pi * np.arange(ring_count) / ring_count
+        ring_centers = ring_distance * np.column_stack(
+            (np.cos(angles), np.sin(angles))
+        )
+        # Cap hole edges inside radius .85: holes closer to the outer circle
+        # need more quadrature resolution than the staged schedules provide.
+        limits = [.45, .85 - ring_distance]
+        if ring_count > 1:
+            limits.append(.8 * ring_distance * np.sin(np.pi / ring_count))
+        ring_radius = fill * min(limits)
+    else:
+        ring_centers = np.empty((0, 2))
+        ring_radius = fill * .45
+    if family == "center_ring":
+        center_radius = (.5 + center_sample) * ring_radius
+        if ring_count > 0:
+            available = .8 * ring_distance
+            total = center_radius + ring_radius
+            if total > available:
+                scale = available / total
+                center_radius *= scale
+                ring_radius *= scale
+        centers = np.vstack((np.zeros((1, 2)), ring_centers))
+        radii = np.concatenate(([center_radius], np.full(ring_count, ring_radius)))
+    else:
+        centers = ring_centers
+        radii = np.full(ring_count, ring_radius)
+    return centers, np.clip(radii, .025, .42)
+
+
+def generate_structured_candidates(
+    num_holes, num_candidates=32, random_seed=0, num_density_coeffs=9,
+    density_samples=128, density_parameterization="log_fourier",
+    asymmetry=.03, feasibility_margin=1e-6,
+):
+    """Sample feasible cold-start configurations from structured families.
+
+    Candidates alternate between a single ring of holes and a centered hole
+    surrounded by a ring, with low-discrepancy (Sobol) ring radii and hole
+    sizes plus Gaussian symmetry-breaking noise on the geometry and density.
+    Densities start from the ``log(1/r)`` component means used by the
+    symmetric example domains. Returns the candidate list and the matching
+    family label per candidate.
+    """
+    if (not isinstance(num_holes, (int, np.integer))
+            or isinstance(num_holes, bool) or num_holes < 1):
+        raise ValueError("num_holes must be a positive integer.")
+    if (not isinstance(num_candidates, (int, np.integer))
+            or isinstance(num_candidates, bool) or num_candidates < 1):
+        raise ValueError("num_candidates must be a positive integer.")
+    if (not isinstance(num_density_coeffs, (int, np.integer))
+            or isinstance(num_density_coeffs, bool) or num_density_coeffs < 1
+            or num_density_coeffs % 2 != 1):
+        raise ValueError("num_density_coeffs must be a positive odd integer.")
+    if not np.isfinite(asymmetry) or asymmetry < 0:
+        raise ValueError("asymmetry must be finite and nonnegative.")
+    if not np.isfinite(feasibility_margin) or feasibility_margin < 0:
+        raise ValueError("feasibility_margin must be finite and nonnegative.")
+    if density_parameterization not in ("fourier", "log_fourier"):
+        raise ValueError("Unknown density parameterization.")
+
+    from scipy.stats import qmc
+
+    families = ("ring", "center_ring") if num_holes > 1 else ("ring",)
+    bounds = optimizer_bounds(
+        num_holes, num_density_coeffs, density_parameterization
+    )
+    sobol = qmc.Sobol(d=3, scramble=True, seed=random_seed)
+    random = np.random.default_rng(random_seed)
+    candidates = []
+    candidate_families = []
+    attempts = 0
+    maximum_attempts = max(100, 50 * num_candidates)
+    while len(candidates) < num_candidates and attempts < maximum_attempts:
+        sample = sobol.random(1)[0]
+        for family in families:
+            if len(candidates) >= num_candidates:
+                break
+            attempts += 1
+            centers, radii = _structured_family_geometry(
+                family, num_holes, sample
+            )
+            centers = centers + random.normal(
+                scale=asymmetry, size=centers.shape
+            )
+            radii = radii * np.exp(
+                random.normal(scale=asymmetry, size=radii.shape)
+            )
+            rho_coeffs = np.zeros((num_holes + 1, num_density_coeffs))
+            rho_coeffs += random.normal(scale=asymmetry, size=rho_coeffs.shape)
+            if density_parameterization == "log_fourier":
+                rho_coeffs[1:, 0] += np.log(1 / radii)
+                rho_coeffs = fix_log_density_gauge(rho_coeffs)
+            else:
+                rho_coeffs[0, 0] = 1.
+                rho_coeffs[1:, 0] = np.clip(1 / radii, .05, 20.)
+            if _candidate_feasible(
+                centers, radii, rho_coeffs, bounds,
+                density_samples, density_parameterization,
+                feasibility_margin=feasibility_margin,
+            ):
+                candidates.append((centers, radii, rho_coeffs))
+                candidate_families.append(family)
+    if len(candidates) < num_candidates:
+        raise RuntimeError(
+            f"Generated only {len(candidates)} of {num_candidates} feasible "
+            f"structured candidates after {attempts} attempts."
+        )
+    return candidates, candidate_families
 
 
 def generate_multistart_candidates(
@@ -755,18 +990,13 @@ def generate_multistart_candidates(
     )
 
     def feasible(candidate_centers, candidate_radii, candidate_rho):
-        params = pack_params(candidate_centers, candidate_radii, candidate_rho)
-        constraints = domain_constraint_values(
-            params,
-            num_holes,
-            rho_coeffs.shape[1],
-            density_samples=density_samples,
-            density_parameterization=density_parameterization,
-        )
-        return (
-            np.all(params >= bounds[:, 0])
-            and np.all(params <= bounds[:, 1])
-            and np.all(constraints >= 0)
+        return _candidate_feasible(
+            candidate_centers,
+            candidate_radii,
+            candidate_rho,
+            bounds,
+            density_samples,
+            density_parameterization,
         )
 
     if not feasible(centers, radii, rho_coeffs):

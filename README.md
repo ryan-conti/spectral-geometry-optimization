@@ -120,9 +120,12 @@ optimized_domain = surface.omega
 The supplied b=3 seed preserves its linear-Fourier density representation and
 starts in the known near-extremal basin. Without `initial_omega`, the automatic
 path retains the symmetric log-Fourier initializer. For `b >= 3`, either path
-uses eight reproducible starts, at least nine density coefficients, up to 5,000
-CyIpopt presolve iterations, and SDP continuation budgets of 300, 1,000, and
-5,000 iterations. All controls are configurable:
+uses eight reproducible starts and begins with at least nine density
+coefficients. The hybrid path enriches that density space by two Fourier modes
+per resolution stage (9, 13, and 17 coefficients by default), uses CyIpopt in
+bounded batches until the active eigenvalue cluster is near multiplicity, and
+then applies SDP continuation budgets of 300, 1,000, and 5,000 iterations. All
+controls are configurable:
 
 ```python
 surface = reconstruct_free_boundary_surface(
@@ -134,7 +137,9 @@ surface = reconstruct_free_boundary_surface(
     num_density_coeffs=9,
     parallel_workers=4,
     presolver_maxiter=5000,
+    presolver_batch_size=100,
     sdp_maxiter=(300, 1000, 5000),
+    density_coefficient_schedule=(9, 13, 17),
     density_samples=256,
     checkpoint_dir=".spectral-checkpoints",
 )
@@ -146,7 +151,9 @@ in separate worker processes by default, with at most four workers. Completed
 presolve and resolution stages are checkpointed when `checkpoint_dir` is set;
 rerunning with `resume=True` continues from the latest usable checkpoint.
 Checkpoint metadata includes a schema version and a signature of the seed and
-solver configuration, so incompatible checkpoints are not resumed. The
+solver configuration, so incompatible checkpoints are not resumed. An aborted
+start also writes `start-NNN-failure.json` with its stage, exception type, and
+message. The
 highest normalized eigenvalue among runs that verify stationarity, multiplicity,
 and independent resolution is reconstructed. The aggregate optimizer result is
 available as `surface.extremal_optimization`; it includes `best_start_index`,
@@ -160,6 +167,55 @@ This automatic path still fails explicitly unless at least one run reports
 verified stationarity, the requested multiplicity, and independent resolution.
 Passing an existing `Omega` continues to perform only Equation (18)
 reconstruction, without rerunning the extremal optimizer.
+
+## Cold-start discovery
+
+Warm starts and seeded perturbations only explore the basin of the supplied
+domain. `optimizer="discovery"` instead performs a cold start intended for
+finding extremal surfaces that are not already known, so it rejects
+`initial_omega`:
+
+```python
+surface = reconstruct_free_boundary_surface(
+    b=3,
+    L=1600,
+    M=32,
+    optimizer="discovery",
+    checkpoint_dir=".spectral-checkpoints-b3-discovery",
+)
+```
+
+Discovery proceeds in three phases. First, `num_candidates` (default 32)
+feasible starts are generated from structured families — a single ring of
+holes and a centered hole surrounded by a ring — with low-discrepancy (Sobol)
+ring radii and hole sizes plus Gaussian symmetry-breaking noise
+(`structural_asymmetry`). The structural families matter because the known
+extremal configurations for larger `b` are not single rings, and local
+perturbations of a ring cannot move a hole to the origin. Second, every
+candidate is screened with a cheap coarse-resolution epigraph presolve
+(`screening_L=400`, `screening_M=12`, `screening_maxiter=60`); a one-line
+summary is printed when screening completes. All discovery presolve stages
+enforce `presolve_feasibility_margin` (default 0.05) of clearance between
+holes and the outer boundary: coarse models inflate eigenvalues of pinched
+domains, so an unconstrained presolve drifts holes onto the outer circle and
+hands off geometries the finer resolutions cannot resolve. If a presolve
+handoff still fails the validation-resolution solve, the stage falls back to
+its entry geometry rather than aborting. Third, screened candidates are
+deduplicated by basin using rotation- and reflection-invariant geometry
+fingerprints and promoted in waves of `top_k` (default 3) to the full staged
+hybrid pipeline described above. Before promotion, each basin is checked to be
+quadrature-resolvable at the first stage's optimization and validation
+resolutions; unresolvable basins (for example holes too close to the outer
+boundary for the staged `L` and `M`) are skipped and reported in
+`unresolvable_candidate_indices`. If every start in a promoted wave fails, the
+next-best distinct basins are promoted instead of aborting. Screening results
+are checkpointed as `screen-NNN` files alongside the promoted `start-NNN`
+stages. The aggregate result adds `screening_results`,
+`promoted_candidate_indices`, `promoted_families`, and
+`unresolvable_candidate_indices` to the usual hybrid fields. Discovery
+certifies stationarity of the best promoted run, not global optimality;
+compare the converged normalized eigenvalue against published values (for
+example, 12.0120 for `b=3` and 13.6676 for `b=4`) for external validation.
 
 ## Positive boundary densities
 
@@ -214,7 +270,11 @@ alternative valid bounds that zero inactive or all inequality multipliers can
 eliminate accumulated dual noise. Solver status alone never certifies a step.
 If Clarabel misses the certificate threshold, an equivalent parameter-wise
 step scaling is retried before falling back to SCS; every retry must satisfy
-the same original-unit certificate.
+the same original-unit certificate. A candidate that narrowly misses this
+certificate may be used only as an **uncertified progress proposal**. It must
+remain feasible and improve recomputed eigenvalues at both resolutions, and it
+can never satisfy the stationarity stopping test. A later original-radius SDP
+solve must meet the strict certificate before `result.success` can be true.
 Weighted subspace principal angles, overlap singular values, cluster separation,
 and projected boundary residuals are recorded in `result.history`. An unresolved
 cluster cutoff is rejected instead of silently truncating a multiple eigenvalue.

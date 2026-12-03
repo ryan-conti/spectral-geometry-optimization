@@ -48,11 +48,22 @@ class ExtremalOptimizationOptions:
     presolver_maxiter: int | None = None
     presolver_tolerance: float = 1e-5
     handoff_cluster_tolerance: float = 1e-3
+    presolver_batch_size: int = 100
     sdp_maxiter: tuple[int, ...] | list[int] | None = None
+    density_coefficient_schedule: tuple[int, ...] | list[int] | None = None
     density_samples: int = 128
     center_perturbation: float = 0.08
     radius_perturbation: float = 0.15
     density_perturbation: float = 0.15
+    num_candidates: int = 32
+    top_k: int = 3
+    screening_L: int = 400
+    screening_M: int = 12
+    screening_maxiter: int = 60
+    screening_tolerance: float = 1e-4
+    structural_asymmetry: float = 0.03
+    basin_tolerance: float = 0.02
+    presolve_feasibility_margin: float = 0.05
 
 def sample_equation_18_boundary(
     omega, coefficients, M, num_points, return_density=False, angular_offset=0.0,
@@ -338,6 +349,8 @@ def optimize_free_boundary_domain(
     )
     if not isinstance(options, ExtremalOptimizationOptions):
         raise TypeError("options must be an ExtremalOptimizationOptions instance.")
+    if options.optimizer == "discovery":
+        return _discover_free_boundary_domain(b, initial_omega, options)
     initial_omega = _initial_optimization_domain(b, initial_omega)
     initial_centers, initial_radii, initial_rho_coeffs = (
         initial_omega.optimization_parameters()
@@ -356,6 +369,11 @@ def optimize_free_boundary_domain(
     sdp_maxiter = (
         (50, 100, 300) if b == 2 else (300, 1000, 5000)
     ) if options.sdp_maxiter is None else options.sdp_maxiter
+    schedule_length = len(
+        eigenvalue_optimization.default_resolution_schedule(options.L, options.M)
+        if options.resolution_schedule is None
+        else options.resolution_schedule
+    )
     if (
         not isinstance(num_density_coeffs, Integral)
         or isinstance(num_density_coeffs, bool)
@@ -370,6 +388,16 @@ def optimize_free_boundary_domain(
         initial_rho_coeffs,
         ((0, 0), (0, num_density_coeffs - initial_rho_coeffs.shape[1])),
     )
+    density_coefficient_schedule = options.density_coefficient_schedule
+    if density_coefficient_schedule is None:
+        density_coefficient_schedule = (
+            (num_density_coeffs,)
+            if b == 2
+            else tuple(
+                num_density_coeffs + 4 * level
+                for level in range(schedule_length)
+            )
+        )
     if options.optimizer == "hybrid":
         return eigenvalue_optimization.optimize_extremal_steklov_hybrid(
             initial_centers,
@@ -385,7 +413,9 @@ def optimize_free_boundary_domain(
             presolver_maxiter=presolver_maxiter,
             presolver_tolerance=options.presolver_tolerance,
             handoff_cluster_tolerance=options.handoff_cluster_tolerance,
+            presolver_batch_size=options.presolver_batch_size,
             sdp_maxiter=sdp_maxiter,
+            density_coefficient_schedule=density_coefficient_schedule,
             density_samples=options.density_samples,
             checkpoint_dir=options.checkpoint_dir,
             resume=options.resume,
@@ -413,7 +443,71 @@ def optimize_free_boundary_domain(
                 initial_omega.density_parameterization
             ),
         )
-    raise ValueError("optimizer must be 'hybrid' or 'sdp'.")
+    raise ValueError("optimizer must be 'hybrid', 'sdp' or 'discovery'.")
+
+
+def _discover_free_boundary_domain(b, initial_omega, options):
+    if initial_omega is not None:
+        raise ValueError(
+            "optimizer='discovery' performs a cold start and does not "
+            "accept initial_omega."
+        )
+    if not isinstance(b, Integral) or isinstance(b, bool) or b < 2:
+        raise ValueError("b must be an integer of at least 2 boundary components.")
+    num_density_coeffs = (
+        1 if b == 2 else 9
+    ) if options.num_density_coeffs is None else options.num_density_coeffs
+    presolver_maxiter = (
+        100 if b == 2 else 5000
+    ) if options.presolver_maxiter is None else options.presolver_maxiter
+    sdp_maxiter = (
+        (50, 100, 300) if b == 2 else (300, 1000, 5000)
+    ) if options.sdp_maxiter is None else options.sdp_maxiter
+    schedule_length = len(
+        eigenvalue_optimization.default_resolution_schedule(options.L, options.M)
+        if options.resolution_schedule is None
+        else options.resolution_schedule
+    )
+    density_coefficient_schedule = options.density_coefficient_schedule
+    if density_coefficient_schedule is None:
+        density_coefficient_schedule = (
+            (num_density_coeffs,)
+            if b == 2
+            else tuple(
+                num_density_coeffs + 4 * level
+                for level in range(schedule_length)
+            )
+        )
+    return eigenvalue_optimization.discover_extremal_steklov_hybrid(
+        b - 1,
+        cluster_size=options.cluster_size,
+        L=options.L,
+        M=options.M,
+        num_candidates=options.num_candidates,
+        top_k=options.top_k,
+        random_seed=options.random_seed,
+        structural_asymmetry=options.structural_asymmetry,
+        num_density_coeffs=num_density_coeffs,
+        screening_L=options.screening_L,
+        screening_M=options.screening_M,
+        screening_maxiter=options.screening_maxiter,
+        screening_tolerance=options.screening_tolerance,
+        basin_tolerance=options.basin_tolerance,
+        presolve_feasibility_margin=options.presolve_feasibility_margin,
+        parallel_workers=options.parallel_workers,
+        resolution_schedule=options.resolution_schedule,
+        presolver_maxiter=presolver_maxiter,
+        presolver_tolerance=options.presolver_tolerance,
+        handoff_cluster_tolerance=options.handoff_cluster_tolerance,
+        presolver_batch_size=options.presolver_batch_size,
+        sdp_maxiter=sdp_maxiter,
+        density_coefficient_schedule=density_coefficient_schedule,
+        density_samples=options.density_samples,
+        density_parameterization="log_fourier",
+        checkpoint_dir=options.checkpoint_dir,
+        resume=options.resume,
+        progress=options.progress,
+    )
 
 
 def reconstruct_free_boundary_surface_with_options(omega, options=None):
@@ -450,7 +544,14 @@ def optimize_and_reconstruct_free_boundary_surface(
         if optimization_options is None
         else optimization_options
     )
-    initial_omega = _initial_optimization_domain(b, initial_omega)
+    if optimization_options.optimizer == "discovery":
+        if initial_omega is not None:
+            raise ValueError(
+                "optimizer='discovery' performs a cold start and does not "
+                "accept initial_omega."
+            )
+    else:
+        initial_omega = _initial_optimization_domain(b, initial_omega)
     extremal_result = optimize_free_boundary_domain(
         b,
         initial_omega=initial_omega,
@@ -495,8 +596,12 @@ def reconstruct_free_boundary_surface(
     parallel_workers=None, checkpoint_dir=None, resume=True, progress=True,
     initial_omega=None, resolution_schedule=None, presolver_maxiter=None,
     presolver_tolerance=1e-5, handoff_cluster_tolerance=1e-3,
-    sdp_maxiter=None, density_samples=128, center_perturbation=.08,
-    radius_perturbation=.15, density_perturbation=.15,
+    presolver_batch_size=100, sdp_maxiter=None,
+    density_coefficient_schedule=None, density_samples=128, center_perturbation=.08,
+    radius_perturbation=.15, density_perturbation=.15, num_candidates=32,
+    top_k=3, screening_L=400, screening_M=12, screening_maxiter=60,
+    screening_tolerance=1e-4, structural_asymmetry=.03, basin_tolerance=.02,
+    presolve_feasibility_margin=.05,
 ):
     """Optimize and reconstruct an example, or reconstruct a supplied domain.
 
@@ -507,7 +612,11 @@ def reconstruct_free_boundary_surface(
     the previous SDP-only path. By default, ``b=2`` uses one start and one
     density coefficient; larger ``b`` uses eight starts and nine coefficients.
     ``initial_omega`` can warm-start integer-``b`` optimization from an existing
-    domain. Passing a domain as ``b`` preserves the reconstruction-only workflow.
+    domain. ``optimizer="discovery"`` performs a cold start instead: structured
+    ring and center-plus-ring candidates are screened at coarse resolution and
+    the best distinct basins are promoted to the full pipeline, so
+    ``initial_omega`` must be omitted. Passing a domain as ``b`` preserves the
+    reconstruction-only workflow.
     """
     if not isinstance(b, Integral) or isinstance(b, bool):
         if initial_omega is not None:
@@ -548,11 +657,22 @@ def reconstruct_free_boundary_surface(
         presolver_maxiter=presolver_maxiter,
         presolver_tolerance=presolver_tolerance,
         handoff_cluster_tolerance=handoff_cluster_tolerance,
+        presolver_batch_size=presolver_batch_size,
         sdp_maxiter=sdp_maxiter,
+        density_coefficient_schedule=density_coefficient_schedule,
         density_samples=density_samples,
         center_perturbation=center_perturbation,
         radius_perturbation=radius_perturbation,
         density_perturbation=density_perturbation,
+        num_candidates=num_candidates,
+        top_k=top_k,
+        screening_L=screening_L,
+        screening_M=screening_M,
+        screening_maxiter=screening_maxiter,
+        screening_tolerance=screening_tolerance,
+        structural_asymmetry=structural_asymmetry,
+        basin_tolerance=basin_tolerance,
+        presolve_feasibility_margin=presolve_feasibility_margin,
     )
     reconstruction_options = ReconstructionOptions(
         L=L,
