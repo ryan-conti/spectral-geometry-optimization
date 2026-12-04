@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "c561c6138d008630efff652442532023c5f35c4a676b2e1dda686211868edef5",
+  "start_index": 6,
+  "stage": "presolve",
+  "success": false,
+  "message": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).' The presolver returned an infeasible final geometry; using the feasible initial candidate for the SDP handoff.",
+  "fun": -6.049604271398521,
+  "nit": 16
+}

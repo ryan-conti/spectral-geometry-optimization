@@ -4,6 +4,6 @@
   "candidate_index": 0,
   "family": "ring",
   "success": false,
-  "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
-  "fun": -9.091176251457208
+  "message": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).' The presolver returned an infeasible final geometry; using the feasible initial candidate for the SDP handoff.",
+  "fun": -6.533191480860783
 }

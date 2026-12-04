@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "fa845ba0b4f3d1d98519cd58e16f7329c6bf22a3242f7e1a26dcd61e07888b66",
+  "start_index": 2,
+  "stage": "presolve",
+  "success": false,
+  "message": "b'Algorithm converged to a point of local infeasibility. Problem may be infeasible.'",
+  "fun": -6.97894701661231,
+  "nit": 890
+}

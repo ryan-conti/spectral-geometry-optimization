@@ -1,0 +1,189 @@
+
+=== Cell 1 [751f388e]: import numpy as np ===
+=== Cell 1 [751f388e]: import numpy as np: ok ===
+
+=== Cell 2 [628c30ed]: from spectral_geometry.domain import ( ===
+=== Cell 2 [628c30ed]: from spectral_geometry.domain import (: ok ===
+
+=== Cell 3 [0e3023dd]: from spectral_geometry.steklov import ( ===
+=== Cell 3 [0e3023dd]: from spectral_geometry.steklov import (: ok ===
+
+=== Cell 4 [7f2c4fc4]: from spectral_geometry.steklov import ( ===
+=== Cell 4 [7f2c4fc4]: from spectral_geometry.steklov import (: ok ===
+
+=== Cell 5 [27c82db9]: # Check that the low spectrum stabilizes as the boundary sampling resolution L increases. ===
+Two holes, constant rho = 1
+ | sigma_1 | sigma_2 | sigma_3 | sigma_4 | sigma_5 | max change
+L |  |  |  |  |  | 
+400 | 0.80961471 | 0.87054898 | 1.89634702 | 1.91646165 | 2.96193315 | --
+800 | 0.80961471 | 0.87054898 | 1.89634702 | 1.91646165 | 2.96193315 | 0.00000000
+1600 | 0.80961471 | 0.87054898 | 1.89634702 | 1.91646165 | 2.96193315 | 0.00000000
+3200 | 0.80961471 | 0.87054898 | 1.89634702 | 1.91646165 | 2.96193315 | 0.00000000
+Three holes, constant rho = 1
+ | sigma_1 | sigma_2 | sigma_3 | sigma_4 | sigma_5 | max change
+L |  |  |  |  |  | 
+400 | 0.81077536 | 0.82506202 | 1.87953733 | 1.88567279 | 2.94367297 | --
+800 | 0.81077536 | 0.82506202 | 1.87953733 | 1.88567279 | 2.94367297 | 0.00000000
+1600 | 0.81077536 | 0.82506202 | 1.87953733 | 1.88567279 | 2.94367297 | 0.00000000
+3200 | 0.81077536 | 0.82506202 | 1.87953733 | 1.88567279 | 2.94367297 | 0.00000000
+=== Cell 5 [27c82db9]: # Check that the low spectrum stabilizes as the boundary sampling resolution L increases.: ok ===
+
+=== Cell 6 [ed88d8a7]: from spectral_geometry.steklov import ( ===
+=== Cell 6 [ed88d8a7]: from spectral_geometry.steklov import (: ok ===
+
+=== Cell 7 [e92a95d8]: s = 0.2 ===
+array([0.89150472, 0.89150472, 1.99044199, 1.99044199, 2.9994241 ,
+       2.9994241 , 3.72800961, 3.99996928, 3.99996928, 4.99999846])
+array([0.89150472, 0.89150472, 1.99044199, 1.99044199, 2.9994241 ,
+       2.9994241 , 3.72800961, 3.99996928, 3.99996928, 4.99999846])
+=== Cell 7 [e92a95d8]: s = 0.2: ok ===
+
+=== Cell 8 [8dfd4f5b]: from spectral_geometry.domain import ( ===
+=== Cell 8 [8dfd4f5b]: from spectral_geometry.domain import (: ok ===
+
+=== Cell 9 [3af25eaf]: from spectral_geometry.reference_gradients import weighted_boundary_length ===
+=== Cell 9 [3af25eaf]: from spectral_geometry.reference_gradients import weighted_boundary_length: ok ===
+
+=== Cell 10 [e39bf898]: from spectral_geometry.multiplicity_aware_optimization import ( ===
+=== Cell 10 [e39bf898]: from spectral_geometry.multiplicity_aware_optimization import (: ok ===
+
+=== Cell 11 [f4ed1b82]: from spectral_geometry.multiplicity_aware_optimization import ( ===
+=== Cell 11 [f4ed1b82]: from spectral_geometry.multiplicity_aware_optimization import (: ok ===
+
+=== Cell 12 [ac15faf3]: # Verify equations (6a), (10), and (11) against centered finite differences at a simple eigenvalue. ===
+{'columns': ['analytic', 'finite difference'],
+ 'values': array([[ 0.17263251,  0.17263251],
+        [-0.05133414, -0.05133414],
+        [-0.15335471, -0.15335471],
+        [ 0.05146918,  0.05146918],
+        [-0.94920705, -0.94920705],
+        [-0.78317791, -0.78317791],
+        [-0.74569822, -0.74569822],
+        [ 0.02554735,  0.02554735],
+        [ 0.00165788,  0.00165788],
+        [-0.05704717, -0.05704717],
+        [ 0.0333703 ,  0.0333703 ],
+        [-0.01031759, -0.01031759],
+        [-0.03551996, -0.03551996],
+        [-0.01945238, -0.01945238],
+        [ 0.00609576,  0.00609576]])}
+maximum absolute gradient error: 1.520e-10
+=== Cell 12 [ac15faf3]: # Verify equations (6a), (10), and (11) against centered finite differences at a simple eigenvalue.: ok ===
+
+=== Cell 13 [43c95944]: from spectral_geometry.multiplicity_aware_optimization import ( ===
+=== Cell 13 [43c95944]: from spectral_geometry.multiplicity_aware_optimization import (: ok ===
+
+=== Cell 14 [12d7e054]: from spectral_geometry.multiplicity_aware_optimization import ( ===
+=== Cell 14 [12d7e054]: from spectral_geometry.multiplicity_aware_optimization import (: ok ===
+
+=== Cell 15 [b67138fa]: from spectral_geometry.multiplicity_aware_optimization import ( ===
+=== Cell 15 [b67138fa]: from spectral_geometry.multiplicity_aware_optimization import (: ok ===
+
+=== Cell 16 [47d21815]: # Verify the normalized-eigenvalue branch Jacobian used by equation (16). ===
+normalized eigenvalue gradient error: 2.413e-06
+=== Cell 16 [47d21815]: # Verify the normalized-eigenvalue branch Jacobian used by equation (16).: ok ===
+
+=== Cell 17 [c290e4f3]: # Section 3.2: recover the critical-catenoid annulus from the symmetric family. ===
+Solution found.
+ | quantity | optimizer | Section 3.2 | absolute error
+0 | inner radius s | 0.0907763 | 0.0907760 | 0.0000003
+1 | rho_s / rho_1 | 11.0160950 | 11.0160900 | 0.0000050
+2 | sigma_1 L | 10.4747802 | 10.4747800 | 0.0000002
+=== Cell 17 [c290e4f3]: # Section 3.2: recover the critical-catenoid annulus from the symmetric family.: ok ===
+
+=== Cell 18 [e00e7cca]: import importlib ===
+=== Cell 18 [e00e7cca]: import importlib: ok ===
+
+=== Cell 19 [07e09529]: import spectral_geometry.plotting as _plotting ===
+=== Cell 19 [07e09529]: import spectral_geometry.plotting as _plotting: ok ===
+
+=== Cell 20 [dc97f8e3]: # Pass cold_start=False to retain checkpoints from a previous run. ===
+Screened 32 candidates: 29 succeeded, 3 failed. Best normalized eigenvalue 10.474781.
+Promoting 1 distinct basin(s): candidate 21 (ring, normalized eigenvalue 10.4748).
+Hybrid start 1/1 converged.
+first eigenvalue cluster: [0.83355656 0.83355656 0.83355656]
+J(A): 1.666e-18
+maximum boundary sphere error: 3.273e-09
+<Figure size 900x700 with 1 Axes>
+(<Figure size 900x700 with 1 Axes>,
+ <Axes3D: title={'center': 'Critical catenoid recovered by minimizing equation (18)'}, xlabel='u1', ylabel='u2', zlabel='u3'>)
+=== Cell 20 [dc97f8e3]: # Pass cold_start=False to retain checkpoints from a previous run.: ok ===
+
+=== Cell 21 [dc30261c]: # Pass cold_start=False to retain checkpoints from a previous run. ===
+Screened 32 candidates: 32 succeeded, 0 failed. Best normalized eigenvalue 9.749932.
+Promoting 3 distinct basin(s): candidate 10 (center_ring, normalized eigenvalue 9.7499), candidate 9 (ring, normalized eigenvalue 9.7382), candidate 11 (ring, normalized eigenvalue 9.6534).
+Hybrid start 2/3 completed.
+Hybrid start 3/3 completed.
+Hybrid start 1/3 completed.
+No promoted start in this wave converged; promoting the next distinct basins.
+Promoting 3 distinct basin(s): candidate 25 (center_ring, normalized eigenvalue 9.5764), candidate 30 (ring, normalized eigenvalue 9.4745), candidate 17 (center_ring, normalized eigenvalue 9.1328).
+Hybrid start 5/3 completed.
+Hybrid start 6/3 completed.
+Hybrid start 4/3 completed.
+No promoted start in this wave converged; promoting the next distinct basins.
+Promoting 3 distinct basin(s): candidate 19 (ring, normalized eigenvalue 8.9188), candidate 4 (ring, normalized eigenvalue 8.9186), candidate 22 (center_ring, normalized eigenvalue 8.7828).
+Hybrid start 7/3 completed.
+Hybrid start 8/3 completed.
+Hybrid start 9/3 converged.
+first eigenvalue cluster: [0.60512009 0.60512009 0.60512009]
+eigenvalue spread: 5.684e-14
+relative eigenvalue spread: 9.394e-14
+J(A): 3.675e-06
+maximum boundary sphere error: 7.419e-05
+objective components: {'sphere': np.float64(2.1257622363540567e-09), 'conformal_scale': np.float64(3.00865328050631e-06), 'conformal_angle': np.float64(6.637355929977385e-07)}
+Q eigenvalues: [3.00514072 8.42269794 8.4227029 ]
+<Figure size 900x700 with 1 Axes>
+(<Figure size 900x700 with 1 Axes>,
+ <Axes3D: title={'center': 'b=3 Minimal Surface'}, xlabel='u1', ylabel='u2', zlabel='u3'>)
+=== Cell 21 [dc30261c]: # Pass cold_start=False to retain checkpoints from a previous run.: ok ===
+
+=== Cell 22 [9731cffe]: # Pass cold_start=False to retain checkpoints from a previous run. ===
+Screened 32 candidates: 32 succeeded, 0 failed. Best normalized eigenvalue 9.775530.
+Promoting 3 distinct basin(s): candidate 3 (ring, normalized eigenvalue 9.7755), candidate 22 (ring, normalized eigenvalue 9.6975), candidate 10 (ring, normalized eigenvalue 9.6259).
+Hybrid start 3/3 completed.
+Hybrid start 1/3 completed.
+Hybrid start 2/3 converged.
+first eigenvalue cluster: [0.49664163 0.49664163 0.49664163]
+eigenvalue spread: 6.328e-15
+relative eigenvalue spread: 1.274e-14
+J(A): 2.906e-08
+maximum boundary sphere error: 4.638e-05
+objective components: {'sphere': np.float64(1.0266223213810638e-09), 'conformal_scale': np.float64(2.2603672683753036e-08), 'conformal_angle': np.float64(5.4345561323201744e-09)}
+Q eigenvalues: [9.17334681 9.17335601 9.17335749]
+<Figure size 900x700 with 1 Axes>
+(<Figure size 900x700 with 1 Axes>,
+ <Axes3D: title={'center': 'b=4 Minimal Surface'}, xlabel='u1', ylabel='u2', zlabel='u3'>)
+=== Cell 22 [9731cffe]: # Pass cold_start=False to retain checkpoints from a previous run.: ok ===
+
+=== Cell 23 [independent-validation]: from spectral_geometry.resolution import validate_resolution ===
+Catenoid independent validation: {'passed': True, 'failures': [], 'boundary_sphere_error': 3.2728062482334508e-09, 'conformal_scale_error': 4.1524117477820255e-11, 'conformal_angle_error': 2.1748380873987117e-11, 'mean_curvature_max': 2.881936568489378e-13, 'free_boundary_angle_max_degrees': 1.2074182697257333e-06, 'immersion_jacobian_min': 0.6948536671352272, 'harmonic_residual_max': 0.0, 'steklov_residual_max': 2.4261169882231288e-12, 'objective_components': {'sphere': 1.6659108415590646e-18, 'conformal_scale': 3.6178447645126006e-25, 'conformal_angle': 9.80048410400116e-26}, 'boundary_components': [{'sphere_error': 2.9733271400544936e-10, 'angle_max_degrees': 1.2074182697257333e-06, 'steklov_residual_max': 5.632575568030943e-14}, {'sphere_error': 3.2728062482334508e-09, 'angle_max_degrees': 1.2074182697257333e-06, 'steklov_residual_max': 2.4261169882231288e-12}], 'sampling': {'boundary': 2464, 'interior': 28800, 'boundary_offset': 0.371, 'interior_offset_radians': 0.217}}
+b=3 independent validation: {'passed': True, 'failures': [], 'boundary_sphere_error': 7.422070929063995e-05, 'conformal_scale_error': 0.061793332569948234, 'conformal_angle_error': 0.030649162041335387, 'mean_curvature_max': 0.0013645971075605882, 'free_boundary_angle_max_degrees': 0.02998419548627268, 'immersion_jacobian_min': 0.11572886050256424, 'harmonic_residual_max': 0.0, 'steklov_residual_max': 1.6973981422258454e-12, 'objective_components': {'sphere': 2.1257622363586434e-09, 'conformal_scale': 2.832599808342635e-06, 'conformal_angle': 7.077497193994034e-07}, 'boundary_components': [{'sphere_error': 7.422070929063995e-05, 'angle_max_degrees': 0.02998419548627268, 'steklov_residual_max': 1.0701911113803405e-13}, {'sphere_error': 6.560359610752187e-05, 'angle_max_degrees': 0.026673542196764224, 'steklov_residual_max': 1.5952375046891822e-12}, {'sphere_error': 4.263172199892029e-05, 'angle_max_degrees': 0.017709727599194102, 'steklov_residual_max': 1.6973981422258454e-12}], 'sampling': {'boundary': 2598, 'interior': 31320, 'boundary_offset': 0.371, 'interior_offset_radians': 0.217}}
+b=3 resolution validation: {'passed': True, 'failures': [], 'relative_eigenvalue_drift': 1.3760363872799619e-14, 'principal_angles_radians': array([0.00000000e+00, 0.00000000e+00, 3.94247668e-08]), 'overlap_singular_values': array([1., 1., 1.]), 'coarse_residuals': array([7.74800499e-14, 7.33902843e-14, 7.21220379e-14]), 'fine_residuals': array([1.61930444e-13, 9.91023081e-14, 1.00739303e-13]), 'coarse_sigmas': array([0.60512009, 0.60512009, 0.60512009, 0.97030924]), 'fine_sigmas': array([0.60512009, 0.60512009, 0.60512009, 0.97030924]), 'normalized_sigmas': array([12.01198919, 12.01198919, 12.01198919, 19.26120815]), 'cluster_separation': 0.3651891449334983, 'minimum_hole_radius': 0.07579119150210173, 'minimum_boundary_gap': 0.13893616629172678, 'density_dynamic_range': 33.617634784182414, 'boundary_counts': array([5522,  462,  419])}
+b=3 quadrature refinement: {'relative_metric_change': 1.4369853156334797e-07, 'objective_change': 1.3201398596936142e-07, 'refined_J': 3.54250064977104e-06}
+=== Cell 23 [independent-validation]: from spectral_geometry.resolution import validate_resolution: ok ===
+
+Executed notebook saved: /gpfs_common/share01/extremal/rjconti/spectral-geometry-optimization/solver.ipynb
+
+------------------------------------------------------------
+Resource usage summary:
+
+    Job ID            : 2288508
+    Job name          : spectral-b3
+    User / Account    : rjconti / extremal_cpu
+    Partition / QOS   : compute / normal
+    Submitted         : 2026-12-03T14:39:36
+    Started           : 2026-12-03T22:57:08
+    Wait time         : 29852 sec
+    Elapsed (wall)    : 03:05:21
+    Nodes             : 1 (c025n02)
+    CPUs allocated    : 32
+    Tasks             : 1
+    CPU time (total)  : 48062.15 sec  (user 46424.53, sys 1637.63)
+    CPU efficiency    : 13.5%
+    Memory in use     : 941.74 MB  (sampled at job end; see seff for peak)
+    Memory requested  : 64G
+    Working directory : /gpfs_common/share01/extremal/rjconti/spectral-geometry-optimization
+    Exit code         : 0:0
+
+    For final accounting (Slurm's MaxRSS, billing, etc.):  seff 2288508
+------------------------------------------------------------
