@@ -24,6 +24,7 @@ from .multiplicity_aware_optimization import (
     optimizer_bounds,
 )
 from .optimization_records import StartFailure
+from .solver_diagnostics import _run_with_solver_warning_counts, _solver_warning_counts
 
 
 @dataclass(frozen=True)
@@ -1134,6 +1135,7 @@ def _run_workers_in_pool(function, workers, parallel_workers):
     """
     outcomes = []
     broken = []
+    warning_counts = _solver_warning_counts.get()
     with ProcessPoolExecutor(
         max_workers=parallel_workers,
         mp_context=multiprocessing.get_context("spawn"),
@@ -1141,13 +1143,21 @@ def _run_workers_in_pool(function, workers, parallel_workers):
         futures = {}
         for worker in workers:
             try:
-                futures[executor.submit(function, worker)] = worker
+                if warning_counts is None:
+                    future = executor.submit(function, worker)
+                else:
+                    future = executor.submit(_run_with_solver_warning_counts, function, worker)
+                futures[future] = worker
             except BrokenProcessPool:
                 broken.append(worker)
         for future in as_completed(futures):
             worker = futures[future]
             try:
-                outcomes.append((worker, future.result(), None))
+                result = future.result()
+                if warning_counts is not None:
+                    result, worker_counts = result
+                    warning_counts.update(worker_counts)
+                outcomes.append((worker, result, None))
             except BrokenProcessPool:
                 broken.append(worker)
             except (RuntimeError, ValueError) as error:
@@ -1349,6 +1359,7 @@ def _checkpoint_screening_record(checkpoint_dir, record, signature):
             success=bool(result.success),
             message=str(result.message),
             fun=float(result.fun),
+            nit=int(getattr(result, "nit", 0)),
         )
         np.savez_compressed(
             stem.with_suffix(".npz"),
@@ -1399,6 +1410,7 @@ def _load_screening_record(checkpoint_dir, worker, signature):
         fun=float(metadata["fun"]),
         success=bool(metadata["success"]),
         message=str(metadata.get("message", "Resumed screening checkpoint.")),
+        nit=metadata.get("nit"),
         centers=centers,
         radii=radii,
         rho_coeffs=rho_coeffs,
@@ -1802,6 +1814,11 @@ def discover_extremal_steklov_hybrid(
             "family": record.family,
             "fun": (
                 float(record.result.fun)
+                if record.result is not None
+                else None
+            ),
+            "nit": (
+                getattr(record.result, "nit", None)
                 if record.result is not None
                 else None
             ),

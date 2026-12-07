@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=spectral-b3
+#SBATCH --job-name=spectral-optimization
 #SBATCH --partition=compute
 #SBATCH --nodes=1
 #SBATCH --ntasks=1

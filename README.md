@@ -46,6 +46,10 @@ and proposed IPOPT-plus-SDP workflow, see
   eigenvalues, weighted subspaces, and original boundary residuals at different
   resolutions and angular offsets. `compare_equation18_quadrature` holds the
   eigenspace fixed while refining only the fit.
+- Surface plots include samples on every domain boundary in the triangulation
+  and reuse the mapped mesh edges for the boundary curves, avoiding gaps around
+  holes. This changes only visualization; boundary values are not projected onto
+  the unit sphere, so genuine reconstruction errors remain visible.
 
 For example:
 
@@ -177,17 +181,34 @@ reconstruction, without rerunning the extremal optimizer.
 
 ## Cold-start discovery
 
-The notebook's b=2, b=3, and b=4 reconstruction cells all run discovery without
+The notebook's b=2, b=3, b=4, and b=5 reconstruction cells all run discovery without
 using previously optimized domains. Each cell calls `solver_run_options(b)` at
 its start to clear all screening, stage, and failure checkpoints in its own
 checkpoint directory by default. This happens only once, before optimization;
 new checkpoints and stage resume remain enabled throughout the run.
 Run the shared reconstruction-import/setup cell before any reconstruction cell;
-b=4 does not require running b=3 first.
+b=4 and b=5 do not require running earlier reconstruction cells first.
+The final validation cell uses all four reconstructed surfaces and reports
+independent surface checks plus resolution and quadrature refinement for b=3, 4, 5.
 The b=3 cell uses unlimited final-stage restarts while the objective keeps
 improving, and discovery tries further distinct basins if a wave yields no
 certified convergence. Convergence is not guaranteed: stalled or failed starts,
 exhausted candidates, and external job time limits can still prevent it.
+
+After each reconstruction, the cell writes `solutions/b{b}.json` with
+`save_solution` from `spectral_geometry.solution_records`. The record holds only
+the quantities used by Equation (18): the optimized domain (hole centers, radii,
+density coefficients), the eigenvalue cluster `sigmas`, the weighted boundary
+length and length-normalized eigenvalues, the orthonormalized eigenfunction
+coefficients with their harmonic-basis column labels
+(`phi_j = sum_k coefficients[k][j] * basis_k`), the matrix `A`, `Q = A A^T`,
+`J(A)` and its components, and the reconstruction resolution. Each run
+overwrites that `b`'s file. The record also stores `elapsed_seconds`
+(optimization, reconstruction, and total wall time of that run) and
+`optimization.iterations`: the iteration count of the selected start only — its
+discovery screening run, presolve, and every SDP stage including final-stage
+restarts — with a per-stage breakdown. Stages completed before a checkpoint
+resume are not re-counted (see `optimization.resumed_from`).
 
 To keep checkpoints and resume a previous cell run, use
 `solver_run_options(b, cold_start=False)`, or set `SPECTRAL_COLD_START=0` before
@@ -197,6 +218,10 @@ alias). `SPECTRAL_RESUME` independently controls checkpoint loading and defaults
 to enabled; setting it to `0` does not delete checkpoints. `SPECTRAL_WORKERS`
 controls parallel worker count (unset or `0` uses the library default; the batch
 script defaults to eight).
+
+The b=2, b=3, b=4, and b=5 notebook cells group repeated solver retry and accuracy
+warnings, including warnings from parallel workers, into one counted summary
+per cell. Other warnings and errors are still reported normally.
 
 Hazel batch runs stream each notebook cell's labeled progress, printed output,
 and text representations to `solver.<jobid>.out`. Cell warnings and plain-text

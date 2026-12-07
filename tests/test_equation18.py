@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 from scipy.linalg import qr
@@ -6,6 +8,10 @@ from types import SimpleNamespace
 
 from spectral_geometry.domain import Omega
 from spectral_geometry.examples import near_extremal_b3_domain
+from spectral_geometry.harmonic_basis import (
+    evaluate_harmonic_eigenspace, harmonic_basis_parameters,
+)
+from spectral_geometry.solution_records import save_solution, selected_start_iterations
 from spectral_geometry.reconstruction_optimization import (
     ExtremalOptimizationOptions, ReconstructionOptions,
     equation_18_residuals, optimize_equation_18,
@@ -25,6 +31,56 @@ def test_catenoid_reconstruction(catenoid):
     assert catenoid.full_dimensional
     assert not catenoid.psd_fallback_used
 
+
+def test_solution_record_reproduces_reconstruction(catenoid_domain, catenoid, tmp_path):
+    surface = SimpleNamespace(**dict(catenoid), omega=catenoid_domain)
+    path = save_solution(surface, b=2, directory=tmp_path / "solutions")
+    record = json.loads(path.read_text(encoding="utf-8"))
+
+    assert path.name == "b2.json"
+    assert np.allclose(record["eigenvalues"]["length_normalized_sigmas"], 10.47478, atol=1e-4)
+    eigenfunctions = record["eigenfunctions"]
+    coefficients = np.array(eigenfunctions["coefficients"])
+    assert len(eigenfunctions["basis_labels"]) == len(coefficients)
+    domain = Omega(
+        record["domain"]["hole_centers"], record["domain"]["hole_radii"],
+        record["domain"]["density_coefficients"],
+        record["domain"]["density_parameterization"],
+    )
+    centers, radii = harmonic_basis_parameters(domain)
+    boundary = np.exp(1j * np.linspace(0, 2 * np.pi, 7, endpoint=False))
+    values, _ = evaluate_harmonic_eigenspace(
+        np.concatenate((boundary, centers[0] + radii[0] * boundary)),
+        centers, radii, eigenfunctions["harmonic_order_M"], coefficients,
+    )
+    surface_points = values @ np.array(record["equation_18"]["A"])
+    assert np.allclose(np.linalg.norm(surface_points, axis=1), 1, atol=1e-8)
+    assert record["equation_18"]["J"] == pytest.approx(catenoid.J)
+
+
+def test_selected_start_iterations_ignore_other_discovery_starts():
+    def stage(nit, sdp=True, backend="ipopt"):
+        return SimpleNamespace(nit=nit, multiplicity_aware=sdp, backend=backend)
+
+    extremal = SimpleNamespace(
+        discovery=True,
+        best_start_index=1,
+        promoted_candidate_indices=[7, 3],
+        screening_results=[
+            {"candidate_index": 3, "nit": 40},
+            {"candidate_index": 7, "nit": 1000},
+        ],
+        stage_results=[stage(25, sdp=False), stage(10), stage(20), stage(5)],
+        start_results=[SimpleNamespace(stage_results=[stage(9999)])],
+    )
+
+    iterations = selected_start_iterations(extremal)
+
+    assert iterations["total"] == 40 + 25 + 10 + 20 + 5
+    assert iterations["complete"]
+    assert [item["stage"] for item in iterations["stages"]] == [
+        "screening", "presolve (ipopt)", "sdp-1", "sdp-2", "sdp-3",
+    ]
 
 def test_automatic_example_reconstruction_wiring(monkeypatch):
     calls = {}
@@ -332,6 +388,65 @@ def test_surface_plot_uses_unit_axis_limits(catenoid_domain, catenoid, monkeypat
     assert axis.get_ylim() == pytest.approx((-1, 1))
     assert axis.get_zlim() == pytest.approx((-1, 1))
     figure.clear()
+
+
+@pytest.mark.parametrize("centers,radii", [
+    ([], []),
+    ([[0, 0]], [0.3]),
+    ([[-0.35, 0.1], [0.35, 0.1], [0.05, -0.6]], [0.3, 0.3, 0.12]),
+    ([[0.6999, 0]], [0.3]),
+    ([[-0.30005, 0], [0.30005, 0]], [0.3, 0.3]),
+])
+def test_surface_plot_mesh_matches_boundary_curves(centers, radii, monkeypatch):
+    from matplotlib import pyplot as plt
+    from mpl_toolkits.mplot3d import Axes3D
+
+    omega = Omega(centers, radii, np.ones((len(radii) + 1, 1)))
+    captured = {}
+    original_trisurf = Axes3D.plot_trisurf
+
+    def capture_trisurf(axis, x, y, z, **options):
+        captured["points"] = np.column_stack((x, y))
+        captured["triangles"] = options["triangles"]
+        return original_trisurf(axis, x, y, z, **options)
+
+    def planar_map(z, reconstruction):
+        return np.column_stack((z.real, z.imag, np.zeros(len(z))))
+
+    monkeypatch.setattr(Axes3D, "plot_trisurf", capture_trisurf)
+    monkeypatch.setattr("spectral_geometry.plotting.evaluate_free_boundary_map", planar_map)
+    monkeypatch.setattr("spectral_geometry.plotting.plt.show", lambda: None)
+    figure, axis = plot_free_boundary_surface(
+        omega, SimpleNamespace(full_dimensional=True), "Mesh", num_radial=12, num_angular=40
+    )
+    try:
+        triangles = captured["triangles"]
+        edges = np.sort(np.concatenate([
+            triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]],
+        ]), axis=1)
+        edges, counts = np.unique(edges, axis=0, return_counts=True)
+        points = captured["points"]
+
+        def edge_key(pair):
+            return tuple(sorted(tuple(np.round(point, 12)) for point in pair))
+
+        mesh_boundary = {edge_key(points[edge]) for edge in edges[counts == 1]}
+        curve_boundary = set()
+        for disk, line in zip(omega.boundary_components, axis.lines):
+            x, y, _ = line.get_data_3d()
+            curve = np.column_stack((x, y))
+            np.testing.assert_allclose(
+                np.linalg.norm(curve - [disk.x, disk.y], axis=1), disk.radius,
+                atol=1e-14,
+            )
+            curve_boundary.update(edge_key(pair) for pair in zip(curve[:-1], curve[1:]))
+
+        assert mesh_boundary == curve_boundary
+        assert np.all(counts <= 2)
+        # A disk with h holes has Euler characteristic 1-h.
+        assert len(np.unique(triangles)) - len(edges) + len(triangles) == 1 - len(radii)
+    finally:
+        plt.close(figure)
 
 
 def test_b3_frozen_regression(b3):

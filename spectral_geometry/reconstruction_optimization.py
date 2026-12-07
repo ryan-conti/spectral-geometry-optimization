@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from numbers import Integral
 from pathlib import Path
+import time
 
 import numpy as np
 import scipy.linalg as la
@@ -304,6 +305,7 @@ def reconstruct_free_boundary_surface_from_domain(
     result.relative_eigenvalue_spread = relative_spread
     result.coefficients = coefficients
     result.centers, result.radii = harmonic_basis_parameters(omega)
+    result.L = L
     result.M = M
     result.eigensolver = eigensolver
     boundary_map = boundary_values @ result.matrix
@@ -555,11 +557,13 @@ def optimize_and_reconstruct_free_boundary_surface(
             )
     else:
         initial_omega = _initial_optimization_domain(b, initial_omega)
+    started = time.perf_counter()
     extremal_result = optimize_free_boundary_domain(
         b,
         initial_omega=initial_omega,
         options=optimization_options,
     )
+    optimized = time.perf_counter()
     if not extremal_result.success:
         raise RuntimeError(
             "Extremal Steklov optimization did not converge: "
@@ -580,6 +584,12 @@ def optimize_and_reconstruct_free_boundary_surface(
     reconstruction = reconstruct_free_boundary_surface_with_options(
         extremal_result.omega, reconstruction_options
     )
+    finished = time.perf_counter()
+    reconstruction.elapsed_seconds = {
+        "optimization": optimized - started,
+        "reconstruction": finished - optimized,
+        "total": finished - started,
+    }
     reconstruction.initial_omega = initial_omega
     reconstruction.omega = extremal_result.omega
     reconstruction.extremal_optimization = extremal_result

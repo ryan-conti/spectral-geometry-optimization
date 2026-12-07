@@ -1,3 +1,6 @@
+import warnings
+from functools import partial
+
 import numpy as np
 import pytest
 from scipy.optimize import OptimizeResult
@@ -17,6 +20,7 @@ from spectral_geometry.eigenvalue_optimization import (
     optimize_extremal_steklov_epigraph,
     optimize_extremal_steklov_hybrid,
 )
+from spectral_geometry.solver_diagnostics import summarize_solver_warnings
 
 
 def test_default_resolution_schedule_increases_validation_resolution():
@@ -1275,6 +1279,29 @@ def test_unlimited_final_stage_restarts_stop_on_stagnation(monkeypatch):
 
     assert not result.success
     assert len(sdp_calls) == 2
+
+
+def test_notebook_solver_warning_summary_includes_spawned_workers(capfd):
+    emit = partial(
+        warnings.warn_explicit,
+        category=RuntimeWarning,
+        filename="/gpfs_common/spectral_geometry/multiplicity_aware_optimization.py",
+        lineno=489,
+    )
+    known = "Spectral subproblem CLARABEL: unbounded; retrying with SCS."
+    unexpected = "Unexpected warning from worker"
+
+    with summarize_solver_warnings():
+        outcomes, broken = eigenvalue_optimization._run_workers_in_pool(
+            emit, [known, known, unexpected], 2
+        )
+
+    assert len(outcomes) == 3 and not broken
+    assert all(error is None for _, _, error in outcomes)
+    stderr = capfd.readouterr().err
+    assert unexpected in stderr
+    assert known not in stderr
+    assert "Solver diagnostics (2 warnings, grouped):\n  2x CLARABEL reported unbounded; retried with SCS." in stderr
 
 
 def test_broken_process_pool_reruns_starts_serially(monkeypatch):

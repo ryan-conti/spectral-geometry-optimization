@@ -1,6 +1,7 @@
 import ast
 import json
 import os
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,20 +17,23 @@ def notebook_run(monkeypatch, tmp_path):
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     sources = ["".join(cell["source"]) for cell in notebook["cells"]]
     setup = next(source for source in sources if "def solver_run_options(" in source)
-    helper = next(
+    helpers = [
         node for node in ast.parse(setup).body
-        if isinstance(node, ast.FunctionDef) and node.name == "solver_run_options"
-    )
+        if (
+            isinstance(node, ast.FunctionDef) and node.name == "solver_run_options"
+            or isinstance(node, ast.ImportFrom) and node.module == "spectral_geometry.solver_diagnostics"
+        )
+    ]
     namespace = {"os": os, "Path": Path, "np": np}
-    exec(compile(ast.Module(body=[helper], type_ignores=[]), str(NOTEBOOK), "exec"), namespace)
+    exec(compile(ast.Module(body=helpers, type_ignores=[]), str(NOTEBOOK), "exec"), namespace)
     monkeypatch.chdir(tmp_path)
     for variable in ("SPECTRAL_COLD_START", "SPECTRAL_RESUME", "SPECTRAL_WORKERS"):
         monkeypatch.delenv(variable, raising=False)
     return namespace, sources
 
 
-@pytest.mark.parametrize("b", [2, 3, 4])
-def test_reconstruction_cell_cold_starts_independently(notebook_run, b):
+@pytest.mark.parametrize("b", [2, 3, 4, 5])
+def test_reconstruction_cell_cold_starts_independently(notebook_run, b, capsys):
     namespace, sources = notebook_run
     directory = Path(f".spectral-checkpoints-b{b}-discovery")
     directory.mkdir()
@@ -60,6 +64,14 @@ def test_reconstruction_cell_cold_starts_independently(notebook_run, b):
         assert "initial_omega" not in options
         if b == 3:
             assert options["final_stage_restarts"] is None
+        filename = "/gpfs_common/spectral_geometry/multiplicity_aware_optimization.py"
+        for gap in ("2.000e-07", "3.000e-07"):
+            warnings.warn_explicit(
+                f"Spectral subproblem CLARABEL: primal/dual gap {gap} exceeds 1.000e-07; "
+                "retrying with parameter-wise step scaling.",
+                RuntimeWarning, filename, 639,
+            )
+        warnings.warn_explicit("Unexpected warning", RuntimeWarning, filename, 640)
         new_checkpoint.write_text("new")
         calls.append(options)
         return SimpleNamespace(
@@ -70,15 +82,69 @@ def test_reconstruction_cell_cold_starts_independently(notebook_run, b):
 
     namespace["reconstruct_free_boundary_surface"] = reconstruct
     namespace["plot_free_boundary_surface"] = lambda *args, **kwargs: None
+    saved = []
+    namespace["save_solution"] = lambda surface, *, b: saved.append((surface, b)) or f"solutions/b{b}.json"
     source = next(source for source in sources if f"b{b}_run_options =" in source)
-    exec(compile(source, str(NOTEBOOK), "exec"), namespace)
+    with pytest.warns(RuntimeWarning, match="Unexpected warning") as visible:
+        exec(compile(source, str(NOTEBOOK), "exec"), namespace)
 
+    assert len(visible) == 1
+    stderr = capsys.readouterr().err
+    assert stderr.splitlines() == [
+        "Solver diagnostics (2 warnings, grouped):",
+        "  2x CLARABEL primal/dual gap exceeded tolerance; retried with parameter-wise step scaling.",
+    ]
     assert len(calls) == 1
+    assert len(saved) == 1 and saved[0][1] == b
     assert new_checkpoint.read_text() == "new"
     assert notes.read_text() == "keep"
     assert other_checkpoint.read_text() == "keep"
     if b == 2:
         assert namespace["annulus"] is namespace["catenoid"].omega
+
+
+def test_notebook_validates_all_reconstructed_surfaces(notebook_run, monkeypatch, capsys):
+    from spectral_geometry import resolution, surface_validation
+
+    namespace, sources = notebook_run
+    domains = {b: object() for b in (2, 3, 4, 5)}
+    surfaces = {b: object() for b in domains}
+    calls = {"surface": [], "resolution": [], "quadrature": []}
+
+    def validate(omega, surface):
+        b = next(b for b, domain in domains.items() if domain is omega)
+        assert surface is surfaces[b]
+        calls["surface"].append(b)
+        return {"passed": b == 2, "failures": [] if b == 2 else ["test failure"]}
+
+    def validate_resolution(omega, *, L, M):
+        assert (L, M) == (1600, 32)
+        calls["resolution"].append(omega)
+        return {"passed": True}
+
+    def compare_quadrature(omega, surface):
+        b = next(b for b, domain in domains.items() if domain is omega)
+        assert surface is surfaces[b]
+        calls["quadrature"].append(b)
+        return {"relative_metric_change": 0.0}
+
+    monkeypatch.setattr(surface_validation, "validate_surface", validate)
+    monkeypatch.setattr(resolution, "validate_resolution", validate_resolution)
+    monkeypatch.setattr(surface_validation, "compare_equation18_quadrature", compare_quadrature)
+    namespace.update(annulus=domains[2], catenoid=surfaces[2])
+    for b in (3, 4, 5):
+        namespace[f"b{b}_omega"] = domains[b]
+        namespace[f"b{b}_surface"] = surfaces[b]
+    source = next(source for source in sources if "catenoid_validation =" in source)
+
+    exec(compile(source, str(NOTEBOOK), "exec"), namespace)
+
+    assert calls["surface"] == [2, 3, 4, 5]
+    assert calls["resolution"] == [domains[b] for b in (3, 4, 5)]
+    assert calls["quadrature"] == [3, 4, 5]
+    output = capsys.readouterr().out
+    for b in (3, 4, 5):
+        assert f"NOT a validated paper-accuracy b={b} surface: test failure" in output
 
 
 def test_notebook_can_resume_without_clearing_checkpoints(notebook_run, monkeypatch):

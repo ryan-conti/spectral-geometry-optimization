@@ -489,23 +489,24 @@ def test_small_steps_do_not_certify_optimality(monkeypatch):
     assert "rejected or too small" in result.message
 
 
-def test_structured_candidates_are_feasible_reproducible_and_cover_families():
+@pytest.mark.parametrize("num_holes", [3, 4])
+def test_structured_candidates_are_feasible_reproducible_and_cover_families(num_holes):
     candidates, families = (
         multiplicity_aware_optimization.generate_structured_candidates(
-            3, num_candidates=10, random_seed=1
+            num_holes, num_candidates=10, random_seed=1
         )
     )
 
     assert len(candidates) == 10 and len(families) == 10
     assert set(families) == {"ring", "center_ring"}
     for (centers, radii, rho), family in zip(candidates, families):
-        assert centers.shape == (3, 2)
-        assert radii.shape == (3,)
-        assert rho.shape == (4, 9)
+        assert centers.shape == (num_holes, 2)
+        assert radii.shape == (num_holes,)
+        assert rho.shape == (num_holes + 1, 9)
         params = pack_params(centers, radii, rho)
         assert np.min(
             domain_constraint_values(
-                params, 3, 9, density_parameterization="log_fourier"
+                params, num_holes, 9, density_parameterization="log_fourier"
             )
         ) >= 0
         assert rho[0, 0] == pytest.approx(0)
@@ -513,7 +514,7 @@ def test_structured_candidates_are_feasible_reproducible_and_cover_families():
             assert np.min(np.linalg.norm(centers, axis=1)) < .15
 
     repeat, _ = multiplicity_aware_optimization.generate_structured_candidates(
-        3, num_candidates=10, random_seed=1
+        num_holes, num_candidates=10, random_seed=1
     )
     for first, second in zip(candidates, repeat):
         for original, repeated in zip(first, second):

@@ -5,5 +5,5 @@
   "family": "ring",
   "success": true,
   "message": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).'",
-  "fun": -10.474765403358552
+  "fun": -10.474765403321648
 }
