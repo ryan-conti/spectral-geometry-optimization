@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "signature": "a186241ae16da3a44f5ae5a0da03e5659d74a3da85d2b522602e4d251ed8e18d",
+  "signature": "3502ebfee71da83d97c719bbb739090228a92d1da65695373a2b37345bc3ab1d",
   "start_index": 0,
   "stage": "presolve",
   "success": true,
   "message": "IPOPT presolve skipped because the active cluster is already near multiplicity.",
-  "fun": -10.474780654526297,
+  "fun": -10.474780619744662,
   "nit": 0
 }

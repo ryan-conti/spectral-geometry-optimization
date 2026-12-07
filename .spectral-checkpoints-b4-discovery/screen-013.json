@@ -5,5 +5,6 @@
   "family": "ring",
   "success": false,
   "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
-  "fun": -9.179052873630088
+  "fun": -9.179052873630088,
+  "nit": 60
 }

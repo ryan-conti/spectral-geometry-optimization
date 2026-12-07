@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "0ef0d4d73ba65ff8dcc264e9f8cd7a71ae9c92a4d62da56bc9252826290aea9c",
+  "start_index": 1,
+  "stage": "resolution-0",
+  "success": false,
+  "message": "Spectral step rejected or too small; nonsmooth optimality is not verified.",
+  "fun": -6.022718369055975,
+  "nit": 3
+}

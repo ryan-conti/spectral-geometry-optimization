@@ -1,0 +1,31 @@
+[IPKernelApp] WARNING | Kernel is running over TCP without encryption. All communication (including code and outputs) is sent in plain text and is susceptible to eavesdropping. Use IPC transport or launch with kernel manager-provisioned CurveZMQ keys to enable transport encryption.
+
+[Cell 20 [dc97f8e3]: # Pass cold_start=False to retain checkpoints from a previous run. stderr]
+Solver diagnostics (1 warning, grouped):
+  1x CVXPY warned that the solution may be inaccurate.
+
+[Cell 21 [dc30261c]: # Pass cold_start=False to retain checkpoints from a previous run. stderr]
+Solver diagnostics (61 warnings, grouped):
+  42x CLARABEL primal/dual gap exceeded tolerance; retried with parameter-wise step scaling.
+  6x CLARABEL narrowly missed certification; skipped the SCS retry for a progress step.
+  5x CLARABEL solver failed; retried with SCS.
+  5x CVXPY warned that the solution may be inaccurate.
+  2x Cluster curvature acceleration unavailable; continued safeguarded spectral ascent.
+  1x CLARABEL reported unbounded; retried with SCS.
+
+[Cell 22 [9731cffe]: # Pass cold_start=False to retain checkpoints from a previous run. stderr]
+Solver diagnostics (210 warnings, grouped):
+  172x CLARABEL primal/dual gap exceeded tolerance; retried with parameter-wise step scaling.
+  18x CLARABEL narrowly missed certification; skipped the SCS retry for a progress step.
+  10x CLARABEL primal/dual gap exceeded tolerance; retried with SCS.
+  3x CLARABEL solver failed; retried with SCS.
+  3x CVXPY warned that the solution may be inaccurate.
+  3x Cluster curvature acceleration unavailable; continued safeguarded spectral ascent.
+  1x CLARABEL reported unbounded_inaccurate; retried with SCS.
+
+[Cell 23 [b5-reconstruction]: # Pass cold_start=False to retain checkpoints from a previous run. stderr]
+Solver diagnostics (19 warnings, grouped):
+  6x CLARABEL solver failed; retried with SCS.
+  6x CVXPY warned that the solution may be inaccurate.
+  6x CLARABEL primal/dual gap exceeded tolerance; retried with parameter-wise step scaling.
+  1x CLARABEL narrowly missed certification; skipped the SCS retry for a progress step.
