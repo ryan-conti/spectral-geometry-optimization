@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "signature": "5cdc4ba24d2e4ffb8ad1759b8bcf81830c53900de60e71e6f0191d871fc04ccb",
+  "candidate_index": 25,
+  "family": "center_ring",
+  "success": false,
+  "message": "b'Maximum number of iterations exceeded (can be specified by an option).'",
+  "fun": -9.311026947830761,
+  "nit": 60
+}

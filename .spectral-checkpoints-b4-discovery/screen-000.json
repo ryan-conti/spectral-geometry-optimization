@@ -5,5 +5,6 @@
   "family": "ring",
   "success": false,
   "message": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).' The presolver returned an infeasible final geometry; using the feasible initial candidate for the SDP handoff.",
-  "fun": -6.533191480860783
+  "fun": -6.533191480860783,
+  "nit": 48
 }
