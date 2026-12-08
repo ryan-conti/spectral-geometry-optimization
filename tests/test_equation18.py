@@ -37,7 +37,12 @@ def test_solution_record_reproduces_reconstruction(catenoid_domain, catenoid, tm
     path = save_solution(surface, b=2, directory=tmp_path / "solutions")
     record = json.loads(path.read_text(encoding="utf-8"))
 
-    assert path.name == "b2.json"
+    assert path.name == "r0-b2.json"
+    assert record["run_index"] == 0
+    assert save_solution(surface, b=2, directory=tmp_path / "solutions").name == "r1-b2.json"
+    (tmp_path / "solutions" / "r7-b3.json").write_text("{}")
+    assert save_solution(surface, b=2, directory=tmp_path / "solutions").name == "r2-b2.json"
+    assert path.read_text(encoding="utf-8") == json.dumps(record, indent=2) + "\n"
     assert np.allclose(record["eigenvalues"]["length_normalized_sigmas"], 10.47478, atol=1e-4)
     eigenfunctions = record["eigenfunctions"]
     coefficients = np.array(eigenfunctions["coefficients"])

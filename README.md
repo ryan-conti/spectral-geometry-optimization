@@ -195,15 +195,17 @@ improving, and discovery tries further distinct basins if a wave yields no
 certified convergence. Convergence is not guaranteed: stalled or failed starts,
 exhausted candidates, and external job time limits can still prevent it.
 
-After each reconstruction, the cell writes `solutions/b{b}.json` with
+After each reconstruction, the cell writes a new `solutions/r{N}-b{b}.json` with
 `save_solution` from `spectral_geometry.solution_records`. The record holds only
 the quantities used by Equation (18): the optimized domain (hole centers, radii,
 density coefficients), the eigenvalue cluster `sigmas`, the weighted boundary
 length and length-normalized eigenvalues, the orthonormalized eigenfunction
 coefficients with their harmonic-basis column labels
 (`phi_j = sum_k coefficients[k][j] * basis_k`), the matrix `A`, `Q = A A^T`,
-`J(A)` and its components, and the reconstruction resolution. Each run
-overwrites that `b`'s file. The record also stores `elapsed_seconds`
+`J(A)` and its components, and the reconstruction resolution. The run index
+`N` (also stored as `run_index`) counts up independently for each `b`: it is one
+more than the largest existing `r{N}-b{b}.json`, so earlier logs are never
+overwritten. The record also stores `elapsed_seconds`
 (optimization, reconstruction, and total wall time of that run) and
 `optimization.iterations`: the iteration count of the selected start only — its
 discovery screening run, presolve, and every SDP stage including final-stage

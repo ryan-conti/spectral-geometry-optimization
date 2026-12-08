@@ -32,7 +32,7 @@ def notebook_run(monkeypatch, tmp_path):
     return namespace, sources
 
 
-@pytest.mark.parametrize("b", [2, 3, 4, 5])
+@pytest.mark.parametrize("b", [2, 3, 4, 5, 6])
 def test_reconstruction_cell_cold_starts_independently(notebook_run, b, capsys):
     namespace, sources = notebook_run
     directory = Path(f".spectral-checkpoints-b{b}-discovery")
@@ -83,7 +83,7 @@ def test_reconstruction_cell_cold_starts_independently(notebook_run, b, capsys):
     namespace["reconstruct_free_boundary_surface"] = reconstruct
     namespace["plot_free_boundary_surface"] = lambda *args, **kwargs: None
     saved = []
-    namespace["save_solution"] = lambda surface, *, b: saved.append((surface, b)) or f"solutions/b{b}.json"
+    namespace["save_solution"] = lambda surface, *, b: saved.append((surface, b)) or f"solutions/r0-b{b}.json"
     source = next(source for source in sources if f"b{b}_run_options =" in source)
     with pytest.warns(RuntimeWarning, match="Unexpected warning") as visible:
         exec(compile(source, str(NOTEBOOK), "exec"), namespace)
@@ -107,7 +107,7 @@ def test_notebook_validates_all_reconstructed_surfaces(notebook_run, monkeypatch
     from spectral_geometry import resolution, surface_validation
 
     namespace, sources = notebook_run
-    domains = {b: object() for b in (2, 3, 4, 5)}
+    domains = {b: object() for b in (2, 3, 4, 5, 6)}
     surfaces = {b: object() for b in domains}
     calls = {"surface": [], "resolution": [], "quadrature": []}
 
@@ -132,18 +132,18 @@ def test_notebook_validates_all_reconstructed_surfaces(notebook_run, monkeypatch
     monkeypatch.setattr(resolution, "validate_resolution", validate_resolution)
     monkeypatch.setattr(surface_validation, "compare_equation18_quadrature", compare_quadrature)
     namespace.update(annulus=domains[2], catenoid=surfaces[2])
-    for b in (3, 4, 5):
+    for b in (3, 4, 5, 6):
         namespace[f"b{b}_omega"] = domains[b]
         namespace[f"b{b}_surface"] = surfaces[b]
     source = next(source for source in sources if "catenoid_validation =" in source)
 
     exec(compile(source, str(NOTEBOOK), "exec"), namespace)
 
-    assert calls["surface"] == [2, 3, 4, 5]
-    assert calls["resolution"] == [domains[b] for b in (3, 4, 5)]
-    assert calls["quadrature"] == [3, 4, 5]
+    assert calls["surface"] == [2, 3, 4, 5, 6]
+    assert calls["resolution"] == [domains[b] for b in (3, 4, 5, 6)]
+    assert calls["quadrature"] == [3, 4, 5, 6]
     output = capsys.readouterr().out
-    for b in (3, 4, 5):
+    for b in (3, 4, 5, 6):
         assert f"NOT a validated paper-accuracy b={b} surface: test failure" in output
 
 

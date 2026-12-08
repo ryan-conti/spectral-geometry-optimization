@@ -1,7 +1,7 @@
 """JSON records of the quantities used by an Equation (18) reconstruction."""
 
 import json
-import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -166,13 +166,30 @@ def solution_record(surface, *, b=None):
     return _json_value(record)
 
 
+def next_run_index(directory, b):
+    """Return one more than the largest ``r{N}-b{b}.json`` index, or 0."""
+    pattern = re.compile(rf"r(\d+)-b{b}\.json")
+    matches = (pattern.fullmatch(path.name) for path in Path(directory).glob(f"r*-b{b}.json"))
+    return max((int(match.group(1)) for match in matches if match), default=-1) + 1
+
+
 def save_solution(surface, *, b=None, directory="solutions"):
-    """Write ``solution_record(surface)`` to ``directory/b{b}.json`` atomically."""
+    """Write ``solution_record(surface)`` to a new ``directory/r{N}-b{b}.json``.
+
+    ``N`` counts runs independently for each ``b``; existing logs are never
+    overwritten.
+    """
     record = solution_record(surface, b=b)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"b{record['b']}.json"
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
-    return path
+    while True:
+        index = next_run_index(directory, record["b"])
+        record["run_index"] = index
+        text = json.dumps(record, indent=2) + "\n"
+        path = directory / f"r{index}-b{record['b']}.json"
+        try:
+            with open(path, "x", encoding="utf-8") as file:
+                file.write(text)
+        except FileExistsError:
+            continue
+        return path

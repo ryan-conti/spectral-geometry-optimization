@@ -489,7 +489,7 @@ def test_small_steps_do_not_certify_optimality(monkeypatch):
     assert "rejected or too small" in result.message
 
 
-@pytest.mark.parametrize("num_holes", [3, 4])
+@pytest.mark.parametrize("num_holes", [3, 4, 5])
 def test_structured_candidates_are_feasible_reproducible_and_cover_families(num_holes):
     candidates, families = (
         multiplicity_aware_optimization.generate_structured_candidates(
